@@ -47,7 +47,7 @@ function touch(thread: Thread): void {
 function notify(thread: Thread, body: string): void {
   if (!store.state.settings.notifications || !Notification.isSupported()) return
   if (win?.isFocused() && visible.has(thread.id)) return
-  const notification = new Notification({ title: thread.title, body, silent: false })
+  const notification = new Notification({ title: `${thread.ticket ? thread.ticket + ' ' : ''}${thread.title}`, body, silent: false })
   notification.on('click', () => {
     if (!win) return
     if (win.isMinimized()) win.restore()
@@ -763,6 +763,8 @@ const api: Api = {
       thread.titleEdited = true
     }
     if (typeof patch.note === 'string') thread.note = patch.note
+    // Only ever taken back from here; it is given by answering a permission question.
+    if (Array.isArray(patch.allowed)) thread.allowed = (thread.allowed ?? []).filter((key) => patch.allowed!.includes(key))
     if (patch.state === 'open' || patch.state === 'parked' || patch.state === 'done') thread.state = patch.state
     if (
       patch.permissionMode === 'default' ||
@@ -1062,7 +1064,10 @@ const api: Api = {
     if (typeof patch.autoRecap === 'boolean') settings.autoRecap = patch.autoRecap
     if (typeof patch.notifications === 'boolean') settings.notifications = patch.notifications
     if (typeof patch.editorCommand === 'string') settings.editorCommand = patch.editorCommand.slice(0, 200)
-    if (patch.defaultPermissionMode) settings.defaultPermissionMode = patch.defaultPermissionMode
+    if (patch.defaultPermissionMode) {
+      settings.defaultPermissionMode = patch.defaultPermissionMode
+      settings.modeChosen = true
+    }
     if (typeof patch.defaultModel === 'string') settings.defaultModel = patch.defaultModel.slice(0, 100)
     if (typeof patch.defaultEffort === 'string' && isEffort(patch.defaultEffort)) settings.defaultEffort = patch.defaultEffort
     if (typeof patch.terminalShell === 'string') settings.terminalShell = patch.terminalShell.trim().slice(0, 300)

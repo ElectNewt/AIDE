@@ -22,7 +22,7 @@ import type {
   ThreadRepo,
   UsageLimit
 } from '../shared/types'
-import { findPrUrls } from '../shared/types'
+import { findPrUrls, permissionGroup } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as git from './git'
 import { isInside } from './projects'
@@ -1115,6 +1115,8 @@ export class AgentManager {
       if (run.stopRequested || signal.aborted) return { allow: false, message: 'Stopped by the user.' }
       // "Allow all" means no permission prompt reaches you, whatever the engine still asks about.
       if (request.kind === 'permission' && thread.permissionMode === 'bypassPermissions') return { allow: true }
+      // What you allowed for good in this thread does not come back as a question either.
+      if (request.kind === 'permission' && thread.allowed?.includes(permissionGroup(request.toolName).key)) return { allow: true }
       thread.pending = request
       thread.run = 'blocked'
       thread.unread = true
@@ -1147,7 +1149,7 @@ export class AgentManager {
           toolName,
           input,
           title: options.title,
-          canAlways: Boolean(options.suggestions?.length)
+          canAlways: toolName !== 'AskUserQuestion' && toolName !== 'ExitPlanMode'
         }
         const response = await this.ask(
           thread,
@@ -1172,11 +1174,18 @@ export class AgentManager {
           this.host.touch(thread)
           void run.query?.setPermissionMode('acceptEdits').catch(() => undefined)
         }
-        return {
-          behavior: 'allow',
-          updatedInput: input,
-          updatedPermissions: response.always ? options.suggestions : undefined
+        if (response.always && request.kind === 'permission') {
+          // AIDE remembers it for the thread. The engine's own rule would cover just this one command line,
+          // so the next, slightly different one asked again.
+          const group = permissionGroup(toolName).key
+          thread.allowed = [...new Set([...(thread.allowed ?? []), group])]
+          if (group === 'edits' && thread.permissionMode === 'default') {
+            thread.permissionMode = 'acceptEdits'
+            void run.query?.setPermissionMode('acceptEdits').catch(() => undefined)
+          }
+          this.host.touch(thread)
         }
+        return { behavior: 'allow', updatedInput: input }
     }
   }
 

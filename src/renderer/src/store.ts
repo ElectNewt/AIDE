@@ -172,7 +172,7 @@ export const useStore = create<UiState>((set, get) => ({
     theme: 'light',
     notifications: true,
     editorCommand: 'code',
-    defaultPermissionMode: 'acceptEdits',
+    defaultPermissionMode: 'bypassPermissions',
     defaultModel: '',
     defaultEffort: '',
     terminalShell: '',

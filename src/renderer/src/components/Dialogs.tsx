@@ -11,7 +11,7 @@ import type {
   Thread
 } from '../../../shared/types'
 import { api, attempt, isMac, useStore } from '../store'
-import { BUCKET_LABEL, bucketOf, effortChoices, modelChoices, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
+import { BUCKET_LABEL, bucketOf, effortChoices, fullTitle, modelChoices, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges } from './icons'
 
 function Modal({
@@ -196,7 +196,7 @@ export function Switcher(): React.JSX.Element {
             >
               <span className="hit-body">
                 <span className="hit-where">
-                  {threads[hit.threadId].title}
+                  {fullTitle(threads[hit.threadId])}
                   <span className="muted">
                     {' '}
                     · {hit.kind === 'user' ? 'you' : hit.kind === 'assistant' ? 'agent' : hit.kind === 'tool' ? 'tool' : 'note'}

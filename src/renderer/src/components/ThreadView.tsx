@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Item, PendingRequest, Skill, Thread } from '../../../shared/types'
+import { permissionGroup } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
 import { bucketOf, duration, elapsed, placeLabel, statusLabel, tokens, usageLevel } from '../util'
@@ -327,10 +328,17 @@ function PendingCard({ thread, request }: { thread: Thread; request: PendingRequ
           Allow
         </button>
         {request.canAlways && (
-          <button className="btn" onClick={() => respond(true, true)}>
-            Always allow
+          <button className="btn" title="In this thread, without asking again" onClick={() => respond(true, true)}>
+            Always allow {permissionGroup(request.toolName).label}
           </button>
         )}
+        <button
+          className="btn"
+          title="Allows this and everything else in this thread, and never asks again"
+          onClick={() => void attempt(api.updateThread(thread.id, { permissionMode: 'bypassPermissions' }))}
+        >
+          Allow all
+        </button>
         <button className="btn ghost" onClick={() => respond(false)}>
           Deny
         </button>
@@ -578,6 +586,11 @@ function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): Reac
       <div className="thread-head-main">
         <div className="title-line">
           <StatusMark thread={thread} />
+          {thread.ticket && (
+            <span className="ticket-key title-ticket" title={thread.ticketTitle}>
+              {thread.ticket}
+            </span>
+          )}
           <input
             className="title-input"
             value={title}
@@ -591,9 +604,8 @@ function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): Reac
         </div>
         <div className="thread-meta">
           <span className={`status-text status-${bucket} ${thread.run === 'error' ? 'status-error' : ''}`}>{statusLabel(thread)}</span>
-          {thread.ticket && (
+          {thread.ticket && thread.badges.length > 0 && (
             <span className="meta-ticket" title={thread.ticketTitle}>
-              <span className="ticket-key">{thread.ticket}</span>
               <Badges badges={thread.badges} />
             </span>
           )}

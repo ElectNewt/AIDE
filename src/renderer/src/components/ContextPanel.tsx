@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FileChange, LinkGroup, LinkItem, Skill, Thread, ThreadRepo } from '../../../shared/types'
-import { projectChain } from '../../../shared/types'
+import { allowedLabel, projectChain } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
+import { ago, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
 import { UsageBar, useNow } from './Sidebar'
 
@@ -425,6 +425,14 @@ function Session({ thread }: { thread: Thread }): React.JSX.Element {
           {usage.status === 'rejected' && <p className="link-error">A plan limit is reached. Turns will fail until it starts again.</p>}
         </div>
       )}
+      {thread.permissionMode !== 'bypassPermissions' && Boolean(thread.allowed?.length) && (
+        <p className="muted small allowed-line">
+          Does not ask about {thread.allowed!.map(allowedLabel).join(', ')}.{' '}
+          <button className="link small" onClick={() => void attempt(api.updateThread(thread.id, { allowed: [] }))}>
+            Ask again
+          </button>
+        </p>
+      )}
       {resume && (
         <button
           className="resume"
@@ -493,7 +501,7 @@ function Overlaps({ thread }: { thread: Thread }): React.JSX.Element | null {
             <span className="mono">{overlap.file.path}</span>
             {overlap.others.map((other) => (
               <button key={other.id} className="link" onClick={() => useStore.getState().select(other.id)}>
-                {other.title}
+                {fullTitle(other)}
               </button>
             ))}
           </li>

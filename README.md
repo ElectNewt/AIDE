@@ -28,7 +28,7 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   the thread's own copy.
 - **Everything links itself.** A ticket key in your message or in the branch name links the ticket, its
   parent and the pull requests of the thread's branches, and they are kept up to date while the app is
-  open: the thread you are looking at every minute, the others every few minutes.
+  open. A thread on a ticket is named by it everywhere: `SHOP-482 Fix stale cache`. Links are refreshed: the thread you are looking at every minute, the others every few minutes.
 - **"Where was I?"** After every turn AIDE writes a short summary of where the thread stands and what the
   next move is. Come back after a while and it greets you with that instead of a wall of chat.
 - **A tree of your work, or sorted by who has to act.** The sidebar shows the projects as a tree with their
@@ -40,6 +40,11 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   again. The command to open the same session in Claude Code (`claude --resume …`) is one click away.
 - **Only this thread's things.** The side panel shows the thread's ticket, then each project with the
   repositories this thread uses: branch, pull request and only the files this thread changed.
+- **It does not keep asking.** New threads start in *Allow all*: the agent works without asking for
+  permission. Settings, a project or a thread can choose *Edits allowed*, *Ask first* or *Plan only*
+  instead. When a thread does ask, *Always allow commands* (or file changes, web access, a server's tools)
+  settles that kind of action for the thread, and *Allow all* settles everything. Edits aimed at an
+  original checkout are still turned away in every mode.
 - **Leave it for another day.** Threads, their conversation, plan, summary and worktrees stay on disk until
   you delete them, and so does what you typed and did not send. An agent that was running when you closed
   the app carries on with your next message. Claude Code clears its own sessions after a while; a thread

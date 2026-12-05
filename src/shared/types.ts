@@ -227,6 +227,8 @@ export interface Thread {
   state: ThreadState
   unread: boolean
   sessionId?: string
+  /** What you answered "Always allow" for in this thread: kinds of action that no longer ask. */
+  allowed?: string[]
   /** The agent's earlier session is gone: its next message starts with what AIDE kept of the thread. */
   carryOver?: boolean
   /** Where the agent starts: the thread's only repository, or the folder that holds all of them. */
@@ -368,6 +370,8 @@ export interface Settings {
   notifications: boolean
   editorCommand: string
   defaultPermissionMode: PermissionMode
+  /** You picked that mode yourself in Settings, so a changed default leaves it alone. */
+  modeChosen?: boolean
   /** Model for new threads; empty means Claude Code's default. */
   defaultModel: string
   defaultEffort: Effort
@@ -412,6 +416,27 @@ export type AideEvent =
   | { type: 'term-data'; threadId: string; data: string }
   | { type: 'term-exit'; threadId: string; code: number }
 
+/**
+ * What "Always allow" covers when you give it for one tool: the kind of action the tool belongs to.
+ * Asking again for every different command is what makes people stop reading the question.
+ */
+export function permissionGroup(toolName: string): { key: string; label: string } {
+  if (['Bash', 'PowerShell', 'BashOutput', 'KillShell', 'KillBash'].includes(toolName)) return { key: 'commands', label: 'commands' }
+  if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return { key: 'edits', label: 'file changes' }
+  if (['WebFetch', 'WebSearch'].includes(toolName)) return { key: 'web', label: 'web access' }
+  const server = /^mcp__(.+?)__/.exec(toolName)?.[1]
+  if (server) return { key: `mcp:${server}`, label: `${server} tools` }
+  return { key: `tool:${toolName}`, label: toolName }
+}
+
+/** How a kind of action remembered by "Always allow" reads. */
+export function allowedLabel(key: string): string {
+  if (key === 'edits') return 'file changes'
+  if (key === 'web') return 'web access'
+  if (key.startsWith('mcp:')) return `${key.slice(4)} tools`
+  return key.replace(/^tool:/, '')
+}
+
 export interface RequestResponse {
   allow: boolean
   always?: boolean
@@ -445,7 +470,7 @@ export interface ThreadSuggestion {
 }
 
 export type ThreadPatch = Partial<
-  Pick<Thread, 'title' | 'note' | 'state' | 'permissionMode' | 'model' | 'effort' | 'ticket'>
+  Pick<Thread, 'title' | 'note' | 'state' | 'permissionMode' | 'model' | 'effort' | 'ticket' | 'allowed'>
 >
 
 /** Where one repository of a thread stands on its way to a pull request. */

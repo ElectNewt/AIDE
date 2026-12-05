@@ -194,8 +194,10 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           {live.map((thread) => (
             <button key={thread.id} className="pp-thread" onClick={() => select(thread.id)}>
               <StatusMark thread={thread} />
-              <span className="pp-thread-title">{thread.title}</span>
-              {thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
+              <span className="pp-thread-title">
+                {thread.ticket && <span className="ticket-key">{thread.ticket} </span>}
+                {thread.title}
+              </span>
               <span className={`status-text status-${bucketOf(thread)}`}>{statusLabel(thread)}</span>
               <span className="muted small pp-thread-where">
                 {[thread.projectId !== project.id && projects.find((p) => p.id === thread.projectId)?.name, repoNames(thread)].filter(Boolean).join(' · ')}

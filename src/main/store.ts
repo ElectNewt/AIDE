@@ -9,7 +9,7 @@ const DEFAULT_SETTINGS: Settings = {
   autoRecap: true,
   notifications: true,
   editorCommand: 'code',
-  defaultPermissionMode: 'acceptEdits',
+  defaultPermissionMode: 'bypassPermissions',
   defaultModel: '',
   defaultEffort: '',
   terminalShell: '',
@@ -100,6 +100,8 @@ export class Store {
       jira: { ...DEFAULT_SETTINGS.jira, ...(saved.jira ?? {}), hasToken: Boolean(this.secrets.jira) },
       github: { ...DEFAULT_SETTINGS.github, ...(saved.github ?? {}), hasToken: Boolean(this.secrets.github) }
     }
+    // "Allow all" became the default. Settings saved before that hold the old default, which nobody picked.
+    if (!settings.modeChosen && saved.defaultPermissionMode === 'acceptEdits') settings.defaultPermissionMode = 'bypassPermissions'
     // The open-thread limit is gone; drop it from files saved by earlier versions.
     delete (settings as unknown as Record<string, unknown>).wipLimit
     return { projects, repos, threads, settings, models: raw.models ?? [] }

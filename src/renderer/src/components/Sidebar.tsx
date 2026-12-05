@@ -101,7 +101,7 @@ export function StatusMark({ thread }: { thread: Thread }): React.JSX.Element {
 /** What is being dragged in the sidebar: a thread into a project, or a project into another. */
 const DRAG = 'application/x-aide'
 
-function ThreadRow({ thread, now, showTicket, depth }: { thread: Thread; now: number; showTicket: boolean; depth?: number }): React.JSX.Element {
+function ThreadRow({ thread, now, depth }: { thread: Thread; now: number; depth?: number }): React.JSX.Element {
   const selected = useStore((s) => s.selectedId === thread.id)
   const all = useStore((s) => s.threads)
   const projects = useStore((s) => s.projects)
@@ -127,11 +127,13 @@ function ThreadRow({ thread, now, showTicket, depth }: { thread: Thread; now: nu
       <StatusMark thread={thread} />
       <span className="row-body">
         <span className="row-line">
-          <span className="row-title">{thread.title}</span>
+          <span className="row-title">
+            {thread.ticket && <span className="ticket-key">{thread.ticket} </span>}
+            {thread.title}
+          </span>
           <span className="row-time">{ago(thread.updatedAt, now)}</span>
         </span>
         <span className="row-meta">
-          {showTicket && thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
           <Badges badges={thread.badges} />
           <span className="row-repos">{depth === undefined ? placeLabel(thread, projects) : repoNames(thread)}</span>
           {thread.queue.length > 0 && <span title="Messages waiting to be sent">{thread.queue.length} queued</span>}
@@ -274,7 +276,7 @@ function ProjectNode({
             <ProjectNode key={child.id} project={child} depth={depth + 1} now={now} folded={folded} toggle={toggle} />
           ))}
           {own.map((thread) => (
-            <ThreadRow key={thread.id} thread={thread} now={now} showTicket depth={depth + 1} />
+            <ThreadRow key={thread.id} thread={thread} now={now} depth={depth + 1} />
           ))}
         </>
       )}
@@ -303,7 +305,7 @@ function Tree({ now, showDone, setShowDone }: { now: number; showDone: boolean; 
         <ProjectNode key={project.id} project={project} depth={0} now={now} folded={folded} toggle={toggle} />
       ))}
       {stray.map((thread) => (
-        <ThreadRow key={thread.id} thread={thread} now={now} showTicket depth={0} />
+        <ThreadRow key={thread.id} thread={thread} now={now} depth={0} />
       ))}
       {done.length > 0 && (
         <section className="group group-done">
@@ -312,7 +314,7 @@ function Tree({ now, showDone, setShowDone }: { now: number; showDone: boolean; 
             <span className="group-count">{done.length}</span>
             <span className="chev">{showDone ? '▾' : '▸'}</span>
           </h3>
-          {showDone && done.map((thread) => <ThreadRow key={thread.id} thread={thread} now={now} showTicket />)}
+          {showDone && done.map((thread) => <ThreadRow key={thread.id} thread={thread} now={now} />)}
         </section>
       )}
     </>
@@ -405,7 +407,7 @@ export function Sidebar(): React.JSX.Element {
               </h3>
               {!collapsed &&
                 section.threads.map((thread) => (
-                  <ThreadRow key={thread.id} thread={thread} now={now} showTicket />
+                  <ThreadRow key={thread.id} thread={thread} now={now} />
                 ))}
             </section>
           )

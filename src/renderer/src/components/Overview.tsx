@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { Thread } from '../../../shared/types'
 import { weinbergLoss } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, BUCKET_LABEL, bucketOf, loadLevel, overlapsFor, placeLabel, sortByRecent, statusLabel, type Bucket } from '../util'
+import { ago, BUCKET_LABEL, bucketOf, fullTitle, loadLevel, overlapsFor, placeLabel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges } from './icons'
 import { useNow } from './Sidebar'
 
@@ -150,11 +150,11 @@ export function Overview(): React.JSX.Element {
             {pairs.slice(0, 6).map((pair) => (
               <li key={pair.a.id + pair.b.id}>
                 <button className="link" onClick={() => useStore.getState().select(pair.a.id)}>
-                  {pair.a.title}
+                  {fullTitle(pair.a)}
                 </button>{' '}
                 and{' '}
                 <button className="link" onClick={() => useStore.getState().select(pair.b.id)}>
-                  {pair.b.title}
+                  {fullTitle(pair.b)}
                 </button>{' '}
                 both changed <span className="mono">{pair.file}</span>
               </li>

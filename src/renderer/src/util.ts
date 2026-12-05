@@ -97,6 +97,11 @@ export function repoNames(thread: Thread): string {
 }
 
 /** Where a thread works: its project, and the repositories it has picked up there so far. */
+/** A thread's name as you read it: its ticket number, then its title. */
+export function fullTitle(thread: Thread): string {
+  return thread.ticket ? `${thread.ticket} ${thread.title}` : thread.title
+}
+
 export function placeLabel(thread: Thread, projects: Project[]): string {
   const project = projectLabel(thread, projects)
   const repos = thread.repos.map((repo) => repo.name)
