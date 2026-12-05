@@ -9,10 +9,23 @@ import type {
   SDKMessage,
   SDKUserMessage
 } from '@anthropic-ai/claude-agent-sdk'
-import type { AideEvent, Effort, Item, PendingRequest, RequestResponse, Skill, Thread } from '../shared/types'
+import type {
+  AccountUsage,
+  AideEvent,
+  Effort,
+  Item,
+  PendingRequest,
+  Repo,
+  RequestResponse,
+  Skill,
+  Thread,
+  ThreadRepo,
+  UsageLimit
+} from '../shared/types'
 import { findPrUrls } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as git from './git'
+import { isInside } from './projects'
 import type { Store } from './store'
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -29,7 +42,20 @@ export interface Host {
   /** Explicit path to the Claude Code binary, when the SDK's default lookup would not work. */
   claudePath(): string | undefined
   openExternal(url: string): void
+  /** A turn ended: a branch may have been pushed or a pull request opened meanwhile. */
+  turnEnded(thread: Thread): void
+  /** Every repository of the thread's projects, whether the thread uses it yet or not. */
+  reposFor(thread: Thread): Repo[]
+  /** Gives the thread the repository of that name, with a checkout of its own where the thread uses them. */
+  useRepo(thread: Thread, name: string): Promise<ThreadRepo>
+  /** For a file in a project's original checkout: where this thread changes it instead, in its own checkout. */
+  redirect(thread: Thread, file: string): Promise<{ repo: ThreadRepo; file: string } | undefined>
+  /** A file was changed in a repository the thread did not use yet: the repository joins the thread. */
+  adoptRepo(thread: Thread, file: string): Promise<ThreadRepo | undefined>
 }
+
+/** The built-in tools AIDE gives an agent whose project has more repositories than the thread uses. */
+const AIDE_SERVER = 'aide'
 
 /** Built-in commands that only make sense inside Claude Code's own terminal UI. */
 const TERMINAL_ONLY = new Set([
@@ -54,6 +80,29 @@ interface Run {
   /** tool_use id -> transcript item, to attach results. */
   tools: Map<string, Extract<Item, { kind: 'tool' }>>
   errored: boolean
+  /** When the context window was last measured during this turn. */
+  contextAt: number
+}
+
+/** The plan-usage report, of which only this part is read. Not a stable part of the SDK yet. */
+interface UsageReport {
+  subscription_type?: string | null
+  rate_limits_available?: boolean
+  rate_limits?: {
+    limits?:
+      | {
+          kind: string
+          group: string
+          percent: number
+          resets_at: string | null
+          scope?: { model?: { display_name: string } | null } | null
+        }[]
+      | null
+  } | null
+}
+
+type UsageQuery = Query & {
+  usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (opts?: { skipBehaviors?: boolean }) => Promise<UsageReport>
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n - 1) + '…' : s)
@@ -78,6 +127,8 @@ export class AgentManager {
   /** MCP sign-ins waiting in the browser, by thread. */
   private logins = new Map<string, AbortController>()
   private terminalOnly = new Set(TERMINAL_ONLY)
+  private usageAt = 0
+  private usageProbe: Promise<void> | undefined
 
   constructor(private host: Host) {}
 
@@ -92,6 +143,11 @@ export class AgentManager {
 
   private notice(threadId: string, text: string, level: 'info' | 'error' = 'info'): void {
     this.addItem(threadId, { id: randomUUID(), kind: 'notice', text, level, ts: Date.now() })
+  }
+
+  /** Puts a line of AIDE's own into the conversation, such as a repository joining the thread. */
+  note(threadId: string, text: string): void {
+    this.notice(threadId, text)
   }
 
   /**
@@ -131,6 +187,7 @@ export class AgentManager {
       this.addItem(thread.id, { id: message.id, kind: 'user', text: message.text, ts: Date.now() })
     }
     thread.run = 'working'
+    thread.turnStartedAt = Date.now()
     thread.activity = 'Thinking…'
     thread.lastError = undefined
     thread.unread = false
@@ -173,7 +230,8 @@ export class AgentManager {
       gate: Promise.resolve(),
       stream: '',
       tools: new Map(),
-      errored: false
+      errored: false,
+      contextAt: 0
     }
     this.runs.set(thread.id, run)
     const stderr: string[] = []
@@ -194,6 +252,7 @@ export class AgentManager {
 
       const options: Options = {
         ...this.options(thread),
+        ...(await this.repoTools(thread)),
         resume: thread.sessionId,
         abortController: run.abort,
         model: thread.model || undefined,
@@ -235,6 +294,8 @@ export class AgentManager {
       for await (const message of q) {
         this.handle(thread, run, message)
         if (message.type === 'result') {
+          // While the session is still there to ask: how full its context is now.
+          await Promise.race([this.readContext(thread, q), new Promise((r) => setTimeout(r, 2500))])
           release()
           // The process should exit once its input closes; do not wait forever for it.
           setTimeout(() => run.abort.abort(), 8000).unref()
@@ -256,15 +317,120 @@ export class AgentManager {
     }
   }
 
+  /** The repositories of the thread's projects it has not picked up yet. */
+  private unopened(thread: Thread): Repo[] {
+    return this.host.reposFor(thread).filter((repo) => !thread.repos.some((used) => used.repoId === repo.id))
+  }
+
+  /**
+   * For a thread whose projects hold more repositories than it uses: a tool
+   * to take one into use, and a guard that keeps changes out of the original
+   * checkouts, which belong to you and to other threads.
+   */
+  private async repoTools(thread: Thread): Promise<Partial<Options>> {
+    if (!this.unopened(thread).length) return {}
+    const { createSdkMcpServer, tool } = await loadSdk()
+    // The same copy of zod the SDK itself loads; a second copy would not be recognised.
+    const { z } = await import('zod')
+    const text = (value: string, isError = false): { content: { type: 'text'; text: string }[]; isError?: boolean } => ({
+      content: [{ type: 'text', text: value }],
+      isError: isError || undefined
+    })
+    const server = createSdkMcpServer({
+      name: AIDE_SERVER,
+      alwaysLoad: true,
+      tools: [
+        tool(
+          'use_repository',
+          'Takes a repository of this project into use for this task and returns the folder to work in. Call it before changing anything in a repository this thread does not use yet. Safe to call again.',
+          { name: z.string().describe('The repository name as listed, e.g. "api" or "backend/api".') },
+          async ({ name }) => {
+            try {
+              const repo = await this.host.useRepo(thread, name)
+              return text(
+                repo.isolated
+                  ? `${repo.name} is ready at ${repo.cwd}, on this task's own branch ${repo.branch}. Make every change to ${repo.name} in that folder.`
+                  : `${repo.name} is at ${repo.cwd}. It is shared with other work, so change only what this task needs.`
+              )
+            } catch (err) {
+              return text(err instanceof Error ? err.message : String(err), true)
+            }
+          }
+        ),
+        tool('list_repositories', 'Lists every repository of this thread\'s projects and whether this thread uses it yet.', {}, async () =>
+          text(
+            this.host
+              .reposFor(thread)
+              .map((repo) => {
+                const used = thread.repos.find((r) => r.repoId === repo.id)
+                return used ? `${repo.name}: in use, work in ${used.cwd}` : `${repo.name}: not in use yet, original at ${repo.path}`
+              })
+              .join('\n') || 'No repositories.'
+          )
+        )
+      ]
+    })
+    return {
+      mcpServers: { [AIDE_SERVER]: server },
+      allowedTools: [`mcp__${AIDE_SERVER}__use_repository`, `mcp__${AIDE_SERVER}__list_repositories`],
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Edit|Write|MultiEdit|NotebookEdit',
+            hooks: [
+              async (input) => {
+                if (input.hook_event_name !== 'PreToolUse') return {}
+                const args = (input.tool_input ?? {}) as { file_path?: unknown; notebook_path?: unknown }
+                const target = args.file_path ?? args.notebook_path
+                if (typeof target !== 'string' || !target) return {}
+                const abs = path.isAbsolute(target) ? target : path.join(thread.cwd, target)
+                const moved = await this.host.redirect(thread, abs).catch(() => undefined)
+                if (!moved) return {}
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'deny',
+                    permissionDecisionReason:
+                      `That file is in the original checkout of ${moved.repo.name}, which this task must not change. ` +
+                      `This task has its own checkout of ${moved.repo.name} at ${moved.repo.cwd} (branch ${moved.repo.branch}). ` +
+                      `Make the change to ${moved.file} instead.`
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+
   /** What the agent should know about the thread beyond the conversation: its repositories and ticket. */
   private briefing(thread: Thread): string | undefined {
     const parts: string[] = []
-    if (thread.repos.length > 1) {
+    const unopened = this.unopened(thread)
+    const inUse = thread.repos
+      .map((repo) => `- ${repo.name}: ${repo.cwd}${repo.branch ? ` (branch ${repo.branch})` : ''}`)
+      .join('\n')
+    if (unopened.length) {
+      const projects = thread.projectIds.map((id) => this.host.store.project(id)?.name).filter(Boolean)
+      const listed = unopened.slice(0, 60)
       parts.push(
-        'This task spans several repositories. Each has its own checkout for this task; make all changes inside these folders:\n' +
-          thread.repos
-            .map((repo) => `- ${repo.name}: ${repo.cwd}${repo.branch ? ` (branch ${repo.branch})` : ''}`)
-            .join('\n')
+        [
+          `This task belongs to the project${projects.length > 1 ? 's' : ''} ${projects.join(' and ')}. A project here is an area of work whose code is spread over several repositories. Which of them this task needs is for you to find out as you go.`,
+          thread.repos.length
+            ? `In use by this task${thread.isolated ? ', each as its own checkout' : ''}; make changes here:\n${inUse}`
+            : 'This task uses no repository yet.',
+          `Other repositories of the project${thread.isolated ? ' (the original checkouts; read them freely, never change them)' : ''}:\n` +
+            listed.map((repo) => `- ${repo.name}: ${repo.path}`).join('\n') +
+            (unopened.length > listed.length ? `\n- and ${unopened.length - listed.length} more; mcp__${AIDE_SERVER}__list_repositories lists all` : ''),
+          thread.isolated
+            ? `Before you change anything in one of those, call mcp__${AIDE_SERVER}__use_repository with its name. It gives this task its own checkout of that repository, on the task's branch, and returns the folder. Make every change and run every command that changes files in that folder, not in the original checkout. Take a repository into use only when the task really changes it.`
+            : 'Those folders are shared with other work: change only what this task needs.'
+        ].join('\n\n')
+      )
+    } else if (thread.repos.length > 1) {
+      parts.push(
+        'This task spans several repositories. Each has its own checkout for this task; make all changes inside these folders:\n' + inUse
       )
     }
     if (thread.ticket) {
@@ -274,6 +440,76 @@ export class AgentManager {
       )
     }
     return parts.length ? parts.join('\n\n') : undefined
+  }
+
+  /** How full the thread's context window is, as the session itself counts it. */
+  private async readContext(thread: Thread, q: Query): Promise<void> {
+    try {
+      const usage = await q.getContextUsage({ detail: 'summary' })
+      if (!usage.maxTokens) return
+      thread.context = {
+        tokens: usage.totalTokens,
+        max: usage.maxTokens,
+        percent: Math.max(0, Math.min(100, Math.round((usage.totalTokens / usage.maxTokens) * 100))),
+        at: Date.now()
+      }
+      this.host.touch(thread)
+    } catch {
+      // Keep the last reading.
+    }
+  }
+
+  /** What the account has used of its plan: the 5-hour window, the week, and per-model weeks. */
+  private async readUsage(q: Query): Promise<void> {
+    const ask = (q as UsageQuery).usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET
+    if (!ask) return
+    this.usageAt = Date.now()
+    const report = await ask.call(q, { skipBehaviors: true })
+    const state = this.host.store.state
+    const limits: UsageLimit[] = []
+    for (const limit of report.rate_limits?.limits ?? []) {
+      const model = limit.scope?.model?.display_name
+      const kind = limit.group === 'session' ? 'session' : model ? 'model' : limit.group === 'weekly' ? 'weekly' : undefined
+      if (!kind || typeof limit.percent !== 'number') continue
+      const resetsAt = limit.resets_at ? Date.parse(limit.resets_at) : NaN
+      limits.push({
+        kind,
+        label: kind === 'session' ? '5-hour limit' : kind === 'weekly' ? 'Weekly limit' : `Weekly, ${model}`,
+        percent: Math.round(limit.percent),
+        resetsAt: Number.isFinite(resetsAt) ? resetsAt : undefined
+      })
+    }
+    const usage: AccountUsage = {
+      plan: report.subscription_type ?? undefined,
+      limits,
+      // A warning from the stream stays until the window it was about has started again.
+      status: state.usage?.status && limits.some((l) => l.percent >= 80) ? state.usage.status : undefined,
+      at: Date.now()
+    }
+    state.usage = usage
+    this.host.emit({ type: 'usage', usage })
+  }
+
+  /**
+   * Reads the plan usage again, from a turn that is running or else from an
+   * idle Claude Code, which costs nothing. At most once every `maxAgeMs`.
+   */
+  refreshUsage(maxAgeMs = 0): Promise<void> {
+    if (Date.now() - this.usageAt < maxAgeMs) return Promise.resolve()
+    if (this.usageProbe) return this.usageProbe
+    const running = [...this.runs.values()].find((run) => run.query)?.query
+    const work = (
+      running
+        ? this.readUsage(running)
+        : this.idle(
+            { cwd: os.homedir(), env: { ...process.env }, settingSources: ['user'], pathToClaudeCodeExecutable: this.host.claudePath() },
+            30_000,
+            (q) => this.readUsage(q)
+          )
+    ).catch(() => undefined)
+    this.usageProbe = work
+    void work.then(() => (this.usageProbe = undefined))
+    return work
   }
 
   /** Switches the model, also for a turn that is already running. */
@@ -339,6 +575,7 @@ export class AgentManager {
       async (q) => {
         await this.refreshModels(q)
         await this.readApplied(undefined, q)
+        await this.readUsage(q).catch(() => undefined)
       }
     )
   }
@@ -362,10 +599,22 @@ export class AgentManager {
   /* ---------- skills and MCP servers ---------- */
 
   private options(thread: Thread): Options {
+    const folders = thread.repos.map((repo) => repo.cwd)
+    if (this.unopened(thread).length) {
+      // Checkouts of repositories that join later appear in the thread's own folder; allow it from the start.
+      if (thread.isolated && thread.workspace) folders.push(git.workspaceDir(thread.workspace))
+      // The rest of the project, to read and find out where the work belongs.
+      for (const id of thread.projectIds) folders.push(...(this.host.store.project(id)?.folders ?? []))
+    }
+    const extra: string[] = []
+    for (const folder of folders) {
+      if (isInside(folder, thread.cwd) || extra.some((seen) => isInside(folder, seen))) continue
+      extra.push(folder)
+    }
     return {
       cwd: thread.cwd,
-      // Further repositories of a multi-repo thread are extra working folders.
-      additionalDirectories: thread.repos.slice(1).map((repo) => repo.cwd),
+      // Everything of the thread outside the folder it starts in.
+      additionalDirectories: extra.filter((folder) => !extra.some((other) => other !== folder && isInside(folder, other))),
       // Have Claude Code read the CLAUDE.md of those extra repositories too.
       env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' },
       // Load the same settings Claude Code itself would here, including your MCP servers and skills.
@@ -394,7 +643,8 @@ export class AgentManager {
   /** Reads skills, MCP servers and models from a live Claude Code process. */
   private async readSession(thread: Thread, q: Query): Promise<Skill[]> {
     const [servers, commands] = await Promise.all([q.mcpServerStatus(), q.supportedCommands()])
-    thread.mcp = servers.map(({ name, status, source, error }) => ({ name, status, source, error }))
+    // AIDE's own tools are not one of your servers.
+    thread.mcp = servers.filter((server) => server.name !== AIDE_SERVER).map(({ name, status, source, error }) => ({ name, status, source, error }))
     this.host.touch(thread)
     // Awaited: an idle session is closed as soon as this returns.
     await this.refreshModels(q)
@@ -507,11 +757,14 @@ export class AgentManager {
     }
     if (run.stopRequested) this.notice(thread.id, 'Stopped.')
     thread.run = run.errored ? 'error' : 'idle'
+    thread.turnStartedAt = undefined
     thread.activity = undefined
     thread.pending = undefined
     thread.updatedAt = Date.now()
     await this.refreshFiles(thread)
     this.host.emit({ type: 'stream', threadId: thread.id, text: '' })
+    this.host.turnEnded(thread)
+    void this.refreshUsage(20_000)
     // Messages you queued meanwhile go out now, unless you stopped the agent or it failed:
     // then they wait for you, since they were written for a turn that did not finish.
     if (!run.stopRequested && !run.errored && this.host.store.thread(thread.id) && this.startNext(thread)) return
@@ -532,8 +785,8 @@ export class AgentManager {
       try {
         const changed = await git.changes(repo.cwd, repo.baseSha)
         thread.files = [
-          ...thread.files.filter((file) => file.projectId !== repo.projectId),
-          ...changed.map((change) => ({ projectId: repo.projectId, path: change.path }))
+          ...thread.files.filter((file) => file.repoId !== repo.repoId),
+          ...changed.map((change) => ({ repoId: repo.repoId, path: change.path }))
         ]
       } catch {
         // Keep the tool-derived list.
@@ -548,10 +801,17 @@ export class AgentManager {
     for (const repo of thread.repos) {
       const rel = path.relative(repo.cwd, abs)
       if (rel.startsWith('..') || path.isAbsolute(rel)) continue
-      const file = { projectId: repo.projectId, path: rel.replace(/\\/g, '/') }
-      if (!thread.files.some((f) => f.projectId === file.projectId && f.path === file.path)) thread.files.push(file)
+      const file = { repoId: repo.repoId, path: rel.replace(/\\/g, '/') }
+      if (!thread.files.some((f) => f.repoId === file.repoId && f.path === file.path)) thread.files.push(file)
       return
     }
+    // In a repository of the project the thread did not use yet: changing it is how it joins.
+    void this.host
+      .adoptRepo(thread, abs)
+      .then((joined) => {
+        if (joined) this.trackFile(thread, abs)
+      })
+      .catch(() => undefined)
   }
 
   private trackPlan(thread: Thread, toolUseId: string, name: string, input: Record<string, unknown>): void {
@@ -670,6 +930,23 @@ export class AgentManager {
           }
         }
         if (changed) this.host.touch(thread)
+        // Each answer of the model changes how full the context is; measure it, but not for every block.
+        if (top && run.query && Date.now() - run.contextAt > 4000) {
+          run.contextAt = Date.now()
+          void this.readContext(thread, run.query)
+        }
+        break
+      }
+
+      case 'rate_limit_event': {
+        // Claude reports a plan limit: remember how serious it is and read the numbers again.
+        const state = this.host.store.state
+        const status = message.rate_limit_info.status
+        if (state.usage && state.usage.status !== status) {
+          state.usage = { ...state.usage, status: status === 'allowed' ? undefined : status }
+          this.host.emit({ type: 'usage', usage: state.usage })
+        }
+        if (run.query && Date.now() - this.usageAt > 30_000) void this.readUsage(run.query).catch(() => undefined)
         break
       }
 

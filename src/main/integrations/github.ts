@@ -269,7 +269,8 @@ export const github: Integration = {
       slug: string,
       pr: PullRequest,
       token: Token | undefined,
-      removable: boolean
+      removable: boolean,
+      repoId: string | undefined
     ): Promise<void> => {
       if (byUrl.has(pr.html_url)) return
       const state = describe(pr)
@@ -282,6 +283,7 @@ export const github: Integration = {
         url: pr.html_url,
         meta: [pr.head?.ref, pr.user?.login].filter(Boolean).join(' · ') || undefined,
         removable,
+        repoId,
         ...state
       }
       byUrl.set(pr.html_url, item)
@@ -295,10 +297,14 @@ export const github: Integration = {
       }
     }
 
+    /** Which repository of the thread a GitHub repository is, so each pull request shows under its own. */
+    const repoOf = new Map<string, string>()
+
     for (const repo of thread.repos) {
       const remote = await git.originRemote(repo.cwd)
       if (!remote || !isGithubHost(remote.host)) continue
       sawGithubRepo = true
+      repoOf.set(`${remote.host}/${remote.owner}/${remote.repo}`.toLowerCase(), repo.repoId)
       // A thread in a shared folder works on whatever branch is checked out there now.
       const branch = repo.isolated ? repo.branch : await git.currentBranch(repo.cwd)
       if (!branch || (!repo.isolated && TRUNKS.has(branch))) continue
@@ -310,7 +316,7 @@ export const github: Integration = {
           `${apiBase(remote.host)}/repos/${slug}/pulls?state=all&per_page=10&head=${head}`,
           headers(token)
         )
-        for (const pr of prs) await add(remote.host, slug, pr, token, false)
+        for (const pr of prs) await add(remote.host, slug, pr, token, false, repo.repoId)
       } catch (err) {
         errors.push(explain(err, slug, remote.host, Boolean(token)))
       }
@@ -324,7 +330,7 @@ export const github: Integration = {
       const token = await tokenFor(ref.host, ctx)
       try {
         const pr = await getJson<PullRequest>(`${apiBase(ref.host)}/repos/${slug}/pulls/${ref.number}`, headers(token))
-        await add(ref.host, slug, pr, token, true)
+        await add(ref.host, slug, pr, token, true, repoOf.get(`${ref.host}/${slug}`.toLowerCase()))
       } catch (err) {
         errors.push(explain(err, `${slug}#${ref.number}`, ref.host, Boolean(token)))
       }
@@ -338,6 +344,11 @@ export const github: Integration = {
       error: errors.length ? [...new Set(errors)].join(' ') : undefined
     }
   }
+}
+
+/** Whether there is a credential for github.com; without one GitHub allows only a few requests an hour. */
+export async function signedIn(ctx: IntegrationContext): Promise<boolean> {
+  return Boolean(await tokenFor('github.com', ctx))
 }
 
 /** Where a repository of a thread lives on GitHub, and the branch a pull request from it would go into. */

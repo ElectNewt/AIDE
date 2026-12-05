@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { FileChange, Project } from '../shared/types'
+import type { FileChange } from '../shared/types'
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -80,7 +80,7 @@ export function workspaceDir(workspace: string): string {
  * repository, under ~/.aide/worktrees/<thread>/<repository>.
  */
 export async function createWorktree(
-  project: Project,
+  project: { name: string; path: string },
   workspace: string,
   folder: string,
   branch: string,
@@ -203,7 +203,7 @@ export async function removeWorktree(repo: string, dir: string): Promise<void> {
 }
 
 /** A changed file within one repository; the caller adds which repository. */
-export type RepoChange = Omit<FileChange, 'projectId' | 'repo'>
+export type RepoChange = Omit<FileChange, 'repoId' | 'repo'>
 
 const STATUS: Record<string, FileChange['status']> = {
   A: 'added',

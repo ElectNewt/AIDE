@@ -7,8 +7,8 @@ import type {
   SecretName,
   ShipRepo,
   ShipResult,
-  Thread,
-  TicketPreview
+  Theme,
+  Thread
 } from '../../../shared/types'
 import { api, attempt, isMac, useStore } from '../store'
 import { BUCKET_LABEL, bucketOf, effortChoices, modelChoices, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
@@ -77,246 +77,6 @@ function ModelOptions({ current }: { current: string }): React.JSX.Element {
         </option>
       ))}
     </>
-  )
-}
-
-export function NewThreadDialog(): React.JSX.Element {
-  const projects = useStore((s) => s.projects)
-  const threads = useStore((s) => s.threads)
-  const settings = useStore((s) => s.settings)
-  const lastProjectId = useMemo(
-    () => sortByRecent(Object.values(threads))[0]?.projectId ?? projects[0]?.id ?? '',
-    // Only the initial pick matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  )
-  const [projectId, setProjectId] = useState(lastProjectId)
-  const [extra, setExtra] = useState<string[]>([])
-  const [prompt, setPrompt] = useState('')
-  const [isolated, setIsolated] = useState(true)
-  const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode)
-  const [model, setModel] = useState(settings.defaultModel)
-  const [effort, setEffort] = useState<Effort>(settings.defaultEffort)
-  const models = useStore((s) => s.models)
-  // Shown by name; while nothing is chosen the thread follows what Claude Code itself uses.
-  const modelShown = shownModel(models, model)
-  const effortShown = shownEffort(models, effort)
-  const [ticket, setTicket] = useState('')
-  const [preview, setPreview] = useState<TicketPreview | null>(null)
-  const [fetching, setFetching] = useState(false)
-  const [branches, setBranches] = useState<string[]>([])
-  const [base, setBase] = useState('')
-  const [busy, setBusy] = useState(false)
-  const project = projects.find((p) => p.id === projectId)
-  const others = projects.filter((p) => p.id !== projectId)
-  const picked = [projectId, ...extra.filter((id) => id !== projectId)].filter(Boolean)
-  const anyGit = projects.some((p) => picked.includes(p.id) && p.isGit)
-
-
-  useEffect(() => {
-    setBranches([])
-    setBase('')
-    if (!projectId) return
-    let live = true
-    void api.listBranches(projectId).then((result) => {
-      if (!live) return
-      setBranches(result.branches)
-      setBase(result.current ?? result.branches[0] ?? '')
-    })
-    return () => {
-      live = false
-    }
-  }, [projectId])
-
-  const addProject = async (): Promise<void> => {
-    const added = await attempt(api.addProject())
-    if (!added) return
-    if (projectId) setExtra((list) => [...new Set([...list, added.id])])
-    else setProjectId(added.id)
-  }
-
-  const fetchTicket = async (): Promise<void> => {
-    if (!ticket.trim() || fetching) return
-    setFetching(true)
-    const found = await attempt(api.lookupTicket(ticket))
-    setFetching(false)
-    if (!found) return
-    setPreview(found)
-    setTicket(found.key)
-    // Start the brief from the ticket, but never overwrite what you already typed.
-    if (!prompt.trim()) setPrompt(`${found.key}: ${found.title}${found.description ? `\n\n${found.description}` : ''}`)
-  }
-
-  const start = async (): Promise<void> => {
-    if (!project || !prompt.trim() || busy) return
-    setBusy(true)
-    const thread = await attempt(
-      api.createThread({
-        projectIds: picked,
-        prompt,
-        isolated,
-        baseBranch: base || undefined,
-        permissionMode: mode,
-        model,
-        effort,
-        ticket
-      })
-    )
-    setBusy(false)
-    if (thread) {
-      // The event usually lands first, but make sure the thread exists before selecting it.
-      useStore.setState((s) => ({ threads: { ...s.threads, [thread.id]: s.threads[thread.id] ?? thread } }))
-      useStore.getState().select(thread.id)
-    }
-  }
-
-  return (
-    <Modal title="New thread" wide>
-      <label className="field">
-        <span>Project</span>
-        <div className="field-row">
-          <select className="select grow" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-            {projects.length === 0 && <option value="">No projects yet</option>}
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.path})
-              </option>
-            ))}
-          </select>
-          <button className="btn" onClick={() => void addProject()}>
-            Add folder…
-          </button>
-        </div>
-      </label>
-
-      {others.length > 0 && (
-        <div className="field">
-          <span>Also work in</span>
-          <div className="chips">
-            {others.map((p) => {
-              const on = extra.includes(p.id)
-              return (
-                <button
-                  key={p.id}
-                  className={`chip ${on ? 'on' : ''}`}
-                  title={p.path}
-                  aria-pressed={on}
-                  onClick={() => setExtra((list) => (on ? list.filter((id) => id !== p.id) : [...list, p.id]))}
-                >
-                  {on ? '✓ ' : '+ '}
-                  {p.name}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {settings.jira.enabled && (
-        <div className="field">
-          <span>Ticket</span>
-          <div className="field-row">
-            <input
-              className="input"
-              value={ticket}
-              placeholder="e.g. SHOP-482"
-              spellCheck={false}
-              onChange={(e) => {
-                setTicket(e.target.value)
-                setPreview(null)
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void fetchTicket()
-              }}
-            />
-            <button className="btn" disabled={!ticket.trim() || fetching} onClick={() => void fetchTicket()}>
-              {fetching ? 'Fetching…' : 'Fetch from Jira'}
-            </button>
-          </div>
-          {preview && (
-            <span className="muted small">
-              {preview.title}
-              {preview.status ? ` · ${preview.status}` : ''}
-            </span>
-          )}
-        </div>
-      )}
-
-      <label className="field">
-        <span>What should this thread get done?</span>
-        <textarea
-          className="input area"
-          autoFocus
-          rows={5}
-          value={prompt}
-          placeholder="One task, small enough to finish. e.g. “The product cache goes stale after a price update. Find out why and fix it, with a test.”"
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void start()
-          }}
-        />
-      </label>
-
-      <div className="field-grid four">
-        <label className="field">
-          <span>Agent may</span>
-          <select className="select" value={mode} onChange={(e) => setMode(e.target.value as PermissionMode)}>
-            <ModeOptions />
-          </select>
-        </label>
-        <label className="field">
-          <span>Model</span>
-          <select className="select" value={modelShown} onChange={(e) => setModel(e.target.value)}>
-            <ModelOptions current={modelShown} />
-          </select>
-        </label>
-        <label className="field">
-          <span>Effort</span>
-          <select className="select" value={effortShown} onChange={(e) => setEffort(e.target.value as Effort)}>
-            <EffortOptions model={modelShown} current={effortShown} />
-          </select>
-        </label>
-        <label className="field">
-          <span>Start from branch</span>
-          <select
-            className="select"
-            value={base}
-            disabled={!isolated || !project?.isGit}
-            onChange={(e) => setBase(e.target.value)}
-          >
-            {branches.length === 0 && <option value="">{project?.isGit ? 'current HEAD' : 'not a git repo'}</option>}
-            {branches.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {anyGit && (
-        <label className="check">
-          <input type="checkbox" checked={isolated} onChange={(e) => setIsolated(e.target.checked)} />
-          <span>
-            Give this thread its own worktree and branch{picked.length > 1 ? ' in each repository' : ''}
-            <span className="muted small">
-              {' '}
-              — parallel threads cannot overwrite each other
-              {picked.length > 1 ? '; the other repositories start from their current branch' : ''}
-            </span>
-          </span>
-        </label>
-      )}
-
-      <div className="modal-actions">
-        <button className="btn ghost" onClick={() => useStore.getState().setDialog(null)}>
-          Cancel
-        </button>
-        <button className="btn primary" disabled={!project || !prompt.trim() || busy} onClick={() => void start()}>
-          {busy ? 'Starting…' : 'Start thread'}
-        </button>
-      </div>
-    </Modal>
   )
 }
 
@@ -558,7 +318,7 @@ export function ShipDialog({ thread }: { thread: Thread }): React.JSX.Element {
       if (!live || !list) return
       setRepos(list)
       const usable = list.filter((repo) => !repo.blocked && (repo.dirty > 0 || repo.commits > 0))
-      setPicked(usable.map((repo) => repo.projectId))
+      setPicked(usable.map((repo) => repo.repoId))
       // Default to the furthest step that makes sense for these repositories.
       setHow(usable.some((repo) => repo.github) ? 'pr' : usable.some((repo) => repo.hasRemote) ? 'push' : 'commit')
     })
@@ -567,7 +327,7 @@ export function ShipDialog({ thread }: { thread: Thread }): React.JSX.Element {
     }
   }, [thread.id])
 
-  const chosen = (repos ?? []).filter((repo) => picked.includes(repo.projectId))
+  const chosen = (repos ?? []).filter((repo) => picked.includes(repo.repoId))
   const dirty = chosen.some((repo) => repo.dirty > 0)
   const canPush = chosen.some((repo) => repo.hasRemote)
   const canPr = chosen.some((repo) => repo.github)
@@ -577,7 +337,7 @@ export function ShipDialog({ thread }: { thread: Thread }): React.JSX.Element {
   const run = async (): Promise<void> => {
     setBusy(true)
     const done = await attempt(
-      api.ship(thread.id, { projectIds: picked, message, push: how !== 'commit', pr: how === 'pr', draft })
+      api.ship(thread.id, { repoIds: picked, message, push: how !== 'commit', pr: how === 'pr', draft })
     )
     setBusy(false)
     if (done) setResults(done)
@@ -626,14 +386,14 @@ export function ShipDialog({ thread }: { thread: Thread }): React.JSX.Element {
       {repos && (
         <div className="ship-repos">
           {repos.map((repo) => (
-            <label className={`check ${repo.blocked ? 'disabled' : ''}`} key={repo.projectId}>
+            <label className={`check ${repo.blocked ? 'disabled' : ''}`} key={repo.repoId}>
               <input
                 type="checkbox"
                 disabled={Boolean(repo.blocked)}
-                checked={picked.includes(repo.projectId)}
+                checked={picked.includes(repo.repoId)}
                 onChange={(e) =>
                   setPicked((list) =>
-                    e.target.checked ? [...list, repo.projectId] : list.filter((id) => id !== repo.projectId)
+                    e.target.checked ? [...list, repo.repoId] : list.filter((id) => id !== repo.repoId)
                   )
                 }
               />
@@ -923,6 +683,7 @@ function Integrations(): React.JSX.Element {
 export function SettingsDialog(): React.JSX.Element {
   const settings = useStore((s) => s.settings)
   const projects = useStore((s) => s.projects)
+  const repos = useStore((s) => s.repos)
   const [editor, setEditor] = useState(settings.editorCommand)
   const [prefix, setPrefix] = useState(settings.branchPrefix)
   useEffect(() => setPrefix(settings.branchPrefix), [settings.branchPrefix])
@@ -934,6 +695,14 @@ export function SettingsDialog(): React.JSX.Element {
   return (
     <Modal title="Settings" wide>
       <div className="field-grid">
+        <label className="field">
+          <span>Look</span>
+          <select className="select" value={settings.theme} onChange={(e) => void attempt(api.setSettings({ theme: e.target.value as Theme }))}>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="system">Same as the system</option>
+          </select>
+        </label>
         <label className="field">
           <span>Editor command</span>
           <input
@@ -1025,22 +794,55 @@ export function SettingsDialog(): React.JSX.Element {
       <Integrations />
 
       <h3 className="settings-sub">Projects</h3>
+      <p className="muted small">
+        A project is an area of work, not one repository. Give it the folder its repositories are in; they are found by themselves, and a thread
+        picks up the ones it needs.
+      </p>
       <ul className="project-list">
-        {projects.map((project) => (
-          <li key={project.id}>
-            <span>
-              <b>{project.name}</b> <span className="muted small mono">{project.path}</span>
-            </span>
-            <button className="link" onClick={() => void attempt(api.removeProject(project.id))}>
-              Remove
-            </button>
-          </li>
-        ))}
+        {projects.map((project) => {
+          const count = repos.filter((repo) => repo.projectId === project.id && repo.isGit).length
+          return (
+            <li key={project.id} className="project-item">
+              <div className="project-line">
+                <input
+                  className="project-name"
+                  defaultValue={project.name}
+                  title="Rename this project"
+                  onBlur={(e) => {
+                    if (e.target.value.trim() && e.target.value.trim() !== project.name) void attempt(api.renameProject(project.id, e.target.value))
+                    else e.target.value = project.name
+                  }}
+                  onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                />
+                <span className="muted small">
+                  {count === 0 ? 'no repository' : count === 1 ? '1 repository' : `${count} repositories`}
+                </span>
+                <span className="grow" />
+                <button className="link" title="For a project whose repositories are not all in one folder" onClick={() => void attempt(api.addProjectFolder(project.id))}>
+                  Add folder
+                </button>
+                <button className="link" onClick={() => void attempt(api.removeProject(project.id))}>
+                  Remove
+                </button>
+              </div>
+              {project.folders.map((folder) => (
+                <div key={folder} className="project-folder">
+                  <span className="muted small mono">{folder}</span>
+                  {project.folders.length > 1 && (
+                    <button className="link small" onClick={() => void attempt(api.removeProjectFolder(project.id, folder))}>
+                      Leave out
+                    </button>
+                  )}
+                </div>
+              ))}
+            </li>
+          )
+        })}
         {projects.length === 0 && <li className="muted">No projects yet.</li>}
       </ul>
       <div className="modal-actions">
         <button className="btn" onClick={() => void attempt(api.addProject())}>
-          Add project folder…
+          Add a project…
         </button>
         <button className="btn primary" onClick={() => useStore.getState().setDialog(null)}>
           Close

@@ -1,4 +1,4 @@
-import type { Effort, ModelOption, Thread, ThreadFile } from '../../shared/types'
+import type { Project, Effort, ModelOption, Thread, ThreadFile } from '../../shared/types'
 import { EFFORTS } from '../../shared/types'
 
 export type Bucket = 'needs' | 'working' | 'open' | 'parked' | 'done'
@@ -60,7 +60,7 @@ export interface Overlap {
   others: Thread[]
 }
 
-const sameFile = (a: ThreadFile, b: ThreadFile): boolean => a.projectId === b.projectId && a.path === b.path
+const sameFile = (a: ThreadFile, b: ThreadFile): boolean => a.repoId === b.repoId && a.path === b.path
 
 /**
  * Files that more than one live thread has changed in the same repository:
@@ -77,9 +77,19 @@ export function overlapsFor(thread: Thread, all: Thread[]): Overlap[] {
   return result
 }
 
-/** "api" for one repository, "api + web" for several. */
-export function repoLabel(thread: Thread): string {
-  return thread.repos.map((repo) => repo.name).join(' + ') || 'Unknown project'
+/** The project a thread belongs to, or "Shop + Billing" for work across two. */
+export function projectLabel(thread: Thread, projects: Project[]): string {
+  const names = thread.projectIds.map((id) => projects.find((p) => p.id === id)?.name).filter(Boolean)
+  return names.join(' + ') || thread.repos.map((repo) => repo.name).join(' + ') || 'Unknown project'
+}
+
+/** Where a thread works: its project, and the repositories it has picked up there so far. */
+export function placeLabel(thread: Thread, projects: Project[]): string {
+  const project = projectLabel(thread, projects)
+  const repos = thread.repos.map((repo) => repo.name)
+  // A project that is one repository of the same name needs saying once.
+  if (!repos.length || (repos.length === 1 && repos[0] === project)) return project
+  return `${project} · ${repos.join(' + ')}`
 }
 
 /** The picker's choices: Claude Code's default, the account's models, and the thread's own if unlisted. */
@@ -115,6 +125,49 @@ export function shownEffort(models: ModelOption[], chosen: Effort, active?: stri
   if (chosen) return chosen
   const real = (value?: string): Effort | undefined => EFFORTS.find((e) => e.value && e.value === value)?.value
   return real(active) ?? real(models.find((m) => m.value === 'default')?.effort) ?? ''
+}
+
+/** "84k" for 84 312, "1.2M" for 1 200 000. */
+export function tokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, '')}M`
+  if (n >= 1000) return `${Math.round(n / 1000)}k`
+  return String(n)
+}
+
+/** How worrying a share of a limit is: fine, getting full, nearly out. */
+export function usageLevel(percent: number): 'ok' | 'busy' | 'over' {
+  if (percent >= 90) return 'over'
+  if (percent >= 70) return 'busy'
+  return 'ok'
+}
+
+/** When a usage window starts again: "in 2h 10m" today, otherwise the weekday and time. */
+export function resetsIn(ts: number, now = Date.now()): string {
+  const left = ts - now
+  if (left <= 0) return 'now'
+  const minutes = Math.round(left / 60_000)
+  if (minutes < 60) return `in ${minutes}m`
+  if (minutes < 24 * 60) return `in ${Math.floor(minutes / 60)}h ${minutes % 60}m`
+  const date = new Date(ts)
+  return `${date.toLocaleDateString(undefined, { weekday: 'short' })} ${date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
+}
+
+/** "1m 20s" for a turn that is running. */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
+}
+
+/** A model id as people say it: "claude-opus-5-5" is "Opus 5.5". */
+export function modelName(models: ModelOption[], id: string): string {
+  if (!id) return ''
+  const known = models.find((m) => m.value !== 'default' && (m.value === id || m.resolved === id))
+  if (known) return known.label
+  const match = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id)
+  return match ? `${match[1][0].toUpperCase()}${match[1].slice(1)} ${match[2]}${match[3] ? `.${match[3]}` : ''}` : id
 }
 
 export function sortByRecent(threads: Thread[]): Thread[] {

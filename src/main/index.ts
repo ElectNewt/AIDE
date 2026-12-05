@@ -3,13 +3,28 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AideEvent, Api, Effort, FileChange, LinkBadge, Project, ShipRepo, ShipResult, Thread, ThreadRepo } from '../shared/types'
+import type {
+  AideEvent,
+  Api,
+  Effort,
+  FileChange,
+  LinkBadge,
+  LinkGroup,
+  Project,
+  Repo,
+  ShipRepo,
+  ShipResult,
+  Thread,
+  ThreadRepo,
+  ThreadSuggestion
+} from '../shared/types'
 import { findTicketKey, parsePrUrl } from '../shared/types'
 import { AgentManager } from './agent'
 import * as git from './git'
-import { linksFor, lookupTicket } from './integrations'
+import { anyEnabled, hasTickets, linksFor, lookupTicket } from './integrations'
 import * as github from './integrations/github'
 import type { IntegrationContext } from './integrations/types'
+import { isInside, pathKey, syncRepos } from './projects'
 import { Store } from './store'
 import { Terminals } from './terminal'
 
@@ -68,11 +83,102 @@ function requireThread(id: string): Thread {
   return thread
 }
 
-/** The repository of a thread a request refers to; the primary one when none is named. */
-function requireRepo(thread: Thread, projectId?: string): ThreadRepo {
-  const repo = projectId ? thread.repos.find((r) => r.projectId === projectId) : thread.repos[0]
+/** The repository of a thread a request refers to. */
+function requireRepo(thread: Thread, repoId: string): ThreadRepo {
+  const repo = thread.repos.find((r) => r.repoId === repoId)
   if (!repo) throw new Error('That repository is not part of this thread.')
   return repo
+}
+
+/* ---------- projects and their repositories ---------- */
+
+function emitProjects(): void {
+  emit({ type: 'projects', projects: store.state.projects, repos: store.state.repos })
+}
+
+let scanning: Promise<void> | undefined
+
+/** Looks through the projects' folders again, so a repository cloned meanwhile is simply there. */
+function rescan(): Promise<void> {
+  scanning ??= (async () => {
+    try {
+      const next = await syncRepos(store.state.projects, store.state.repos, store.state.threads)
+      if (JSON.stringify(next) === JSON.stringify(store.state.repos)) return
+      store.state.repos = next
+      store.save()
+      emitProjects()
+    } finally {
+      scanning = undefined
+    }
+  })()
+  return scanning
+}
+
+/** The repositories a thread can pick up: those of its projects. */
+function reposOf(thread: Thread): Repo[] {
+  return store.state.repos.filter((repo) => thread.projectIds.includes(repo.projectId))
+}
+
+/** One at a time per thread, so two repositories opened at once never land in the same folder. */
+const opening = new Map<string, Promise<unknown>>()
+
+/**
+ * Gives a thread a repository. Where the thread works in checkouts of its
+ * own, that is a new worktree on the thread's branch; otherwise the
+ * repository's folder itself. Asking again for one it has is harmless.
+ */
+function openRepo(thread: Thread, repo: Repo, base?: string): Promise<ThreadRepo> {
+  const work = (opening.get(thread.id) ?? Promise.resolve()).then(async (): Promise<ThreadRepo> => {
+    const existing = thread.repos.find((r) => r.repoId === repo.id)
+    if (existing) return existing
+    const isGit = await git.isRepo(repo.path)
+    const entry: ThreadRepo = { repoId: repo.id, projectId: repo.projectId, name: repo.name, cwd: repo.path, isolated: false }
+    if (isGit && thread.isolated) {
+      // A thread from before repositories could join later has no folder of its own yet.
+      const first = thread.repos.find((r) => r.isolated)
+      const nested = first && pathKey(path.dirname(path.dirname(first.cwd))) === pathKey(path.dirname(git.workspaceDir('x')))
+      thread.workspace ??= first && nested ? path.basename(path.dirname(first.cwd)) : `${git.slugify(thread.title)}-${thread.id.slice(0, 6)}`
+      thread.branchName ??= first?.branch ?? `${store.state.settings.branchPrefix.trim()}${thread.workspace}`
+      const taken = new Set(thread.repos.map((r) => path.basename(r.cwd)))
+      let folder = git.slugify(repo.name)
+      while (taken.has(folder)) folder += '-2'
+      const worktree = await git.createWorktree(repo, thread.workspace, folder, thread.branchName, base)
+      entry.cwd = worktree.path
+      entry.isolated = true
+      entry.branch = worktree.branch
+      entry.baseSha = worktree.baseSha
+      entry.baseBranch = base || ((await git.currentBranch(repo.path)) ?? undefined)
+    } else if (isGit) {
+      entry.branch = (await git.currentBranch(repo.path)) ?? undefined
+      entry.baseSha = await git.headSha(repo.path)
+    }
+    thread.repos.push(entry)
+    return entry
+  })
+  opening.set(
+    thread.id,
+    work.catch(() => undefined)
+  )
+  return work
+}
+
+/** A repository joined a thread that is already under way: show it, and look for its pull request. */
+function repoJoined(thread: Thread, repo: ThreadRepo): void {
+  if (!store.thread(thread.id)) return
+  agents.note(thread.id, `Now also working in ${repo.name}${repo.isolated && repo.branch ? `, on its own branch ${repo.branch}` : ''}.`)
+  touch(thread)
+  refreshLinksSoon(thread, 500)
+}
+
+/** Finds one of the thread's available repositories by the name the agent or you gave it. */
+function repoNamed(thread: Thread, name: string): Repo | undefined {
+  const wanted = name.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const all = reposOf(thread)
+  return (
+    all.find((repo) => repo.name.toLowerCase() === wanted) ??
+    all.find((repo) => pathKey(repo.path) === pathKey(name.trim())) ??
+    all.find((repo) => path.basename(repo.path).toLowerCase() === wanted)
+  )
 }
 
 /** Resolves a repo-relative path, refusing anything that escapes the repository's folder. */
@@ -98,6 +204,114 @@ function stripTicket(text: string, ticket: string): string {
 
 const isEffort = (value: string): value is Effort => ['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)
 
+/* ---------- links: kept up to date without being asked ---------- */
+
+/** What the integrations last said about each thread, and when. */
+const linkCache = new Map<string, { at: number; groups: LinkGroup[] }>()
+const linkWork = new Map<string, Promise<LinkGroup[]>>()
+
+/**
+ * A thread with no ticket yet takes the key from the branch it works on, e.g.
+ * "feature/SHOP-482-cache": nobody should have to type that in twice.
+ */
+async function ticketFromBranch(thread: Thread): Promise<void> {
+  if (thread.ticket || !hasTickets(integrationContext())) return
+  for (const repo of thread.repos) {
+    if (!repo.baseSha) continue
+    // The thread's own branch name starts with the ticket it was created for, so only look where the branch is yours.
+    const branch = repo.isolated ? repo.baseBranch : await git.currentBranch(repo.cwd)
+    const key = branch ? findTicketKey(branch.toUpperCase()) : ''
+    if (!key) continue
+    try {
+      const found = await lookupTicket(key, integrationContext())
+      thread.ticket = found.key
+      thread.ticketTitle = found.title
+      return
+    } catch {
+      // Not a ticket after all, or the ticket system is unreachable: try again another time.
+    }
+  }
+}
+
+/** Asks the enabled integrations about a thread, remembers the answer and tells the window. */
+function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
+  const running = linkWork.get(thread.id)
+  if (running) return running
+  const work = (async (): Promise<LinkGroup[]> => {
+    await ticketFromBranch(thread)
+    const groups = await linksFor(thread, integrationContext())
+    if (!store.thread(thread.id)) return groups
+    linkCache.set(thread.id, { at: Date.now(), groups })
+    emit({ type: 'links', threadId: thread.id, groups })
+    // Remember the ticket's title so the sidebar and the agent can use it without another lookup.
+    const items = groups.flatMap((g) => g.items)
+    const ticket = items.find((item) => item.relation === 'Ticket' && item.label === thread.ticket)
+    // Keep each link's state on the thread, so the sidebar and overview can show it at a glance.
+    const badges: LinkBadge[] = items
+      .filter((item) => item.kind && item.state && (item.kind === 'pr' || item === ticket))
+      .map((item) => ({ kind: item.kind!, state: item.state!, label: item.label, status: item.status ?? '', url: item.url }))
+    const failed = groups.some((group) => group.error)
+    let changed = false
+    if (!failed && JSON.stringify(badges) !== JSON.stringify(thread.badges)) {
+      thread.badges = badges
+      changed = true
+    }
+    if (ticket?.title && ticket.title !== thread.ticketTitle) {
+      thread.ticketTitle = ticket.title
+      changed = true
+    }
+    if (changed) touch(thread)
+    return groups
+  })()
+  linkWork.set(thread.id, work)
+  const done = (): void => void linkWork.delete(thread.id)
+  work.then(done, done)
+  return work
+}
+
+/** Refreshes a thread's links soon, for when something just happened that may have changed them. */
+function refreshLinksSoon(thread: Thread, delayMs = 1500): void {
+  if (!anyEnabled(integrationContext())) return
+  setTimeout(() => {
+    if (store.thread(thread.id)) void refreshLinks(thread).catch(() => undefined)
+  }, delayMs).unref()
+}
+
+/**
+ * Keeps links current the way a status page would: the threads on screen
+ * every minute, the other live ones every few minutes, a few per round so a
+ * long list never floods the ticket system or GitHub.
+ */
+async function watchLinks(): Promise<void> {
+  const ctx = integrationContext()
+  if (!anyEnabled(ctx) || !win || win.isDestroyed()) return
+  // Without a GitHub sign-in only a few requests an hour are allowed: then just the threads you are looking at, rarely.
+  const signedIn = !ctx.settings.github.enabled || (await github.signedIn(ctx).catch(() => false))
+  const now = Date.now()
+  const due = store.state.threads
+    .filter((thread) => {
+      const age = now - (linkCache.get(thread.id)?.at ?? 0)
+      if (visible.has(thread.id)) return age > (signedIn ? 60_000 : 5 * 60_000)
+      if (!signedIn || thread.state === 'done') return false
+      return age > (thread.state === 'parked' ? 30 * 60_000 : 5 * 60_000)
+    })
+    .sort((a, b) => Number(visible.has(b.id)) - Number(visible.has(a.id)) || b.updatedAt - a.updatedAt)
+    .slice(0, 3)
+  for (const thread of due) await refreshLinks(thread).catch(() => undefined)
+}
+
+/** Whether a name appears in the text as a word of its own, e.g. "web-shop" in "fix the login in web-shop". */
+function namedIn(text: string, name: string): boolean {
+  const lower = text.toLowerCase()
+  const wanted = name.toLowerCase()
+  if (wanted.length < 3) return false
+  const isWordChar = (c: string | undefined): boolean => Boolean(c && /[a-z0-9_]/.test(c))
+  for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
+    if (!isWordChar(lower[at - 1]) && !isWordChar(lower[at + wanted.length])) return true
+  }
+  return false
+}
+
 function openPath(target: string): Promise<void> {
   const command = store.state.settings.editorCommand.trim()
   if (!command) return shell.openPath(target).then(() => undefined)
@@ -120,43 +334,83 @@ const api: Api = {
   async addProject() {
     if (!win) return null
     const picked = await dialog.showOpenDialog(win, {
-      title: 'Add a project folder',
+      title: 'Add a project: a repository, or the folder that holds its repositories',
       properties: ['openDirectory', 'createDirectory']
     })
     const dir = picked.filePaths[0]
     if (picked.canceled || !dir) return null
-    const existing = store.state.projects.find((p) => path.resolve(p.path) === path.resolve(dir))
+    const existing = store.state.projects.find((p) => p.folders.some((folder) => pathKey(folder) === pathKey(dir)))
     if (existing) return existing
-    const project: Project = {
-      id: randomUUID(),
-      name: path.basename(dir),
-      path: dir,
-      isGit: await git.isRepo(dir),
-      createdAt: Date.now()
-    }
+    const project: Project = { id: randomUUID(), name: path.basename(dir), folders: [dir], createdAt: Date.now() }
     store.state.projects.push(project)
     store.save()
-    emit({ type: 'projects', projects: store.state.projects })
+    emitProjects()
+    await rescan()
     return project
   },
 
+  async addProjectFolder(projectId) {
+    const project = store.project(projectId)
+    if (!project || !win) return
+    const picked = await dialog.showOpenDialog(win, {
+      title: `Add a folder to ${project.name}`,
+      properties: ['openDirectory']
+    })
+    const dir = picked.filePaths[0]
+    if (picked.canceled || !dir) return
+    if (store.state.projects.some((p) => p.folders.some((folder) => pathKey(folder) === pathKey(dir)))) return
+    project.folders.push(dir)
+    store.save()
+    emitProjects()
+    await rescan()
+  },
+
+  async removeProjectFolder(projectId, folder) {
+    const project = store.project(projectId)
+    if (!project) return
+    if (project.folders.length < 2) throw new Error('A project needs at least one folder. Remove the project instead.')
+    project.folders = project.folders.filter((f) => pathKey(f) !== pathKey(String(folder)))
+    store.save()
+    emitProjects()
+    await rescan()
+  },
+
+  async renameProject(projectId, name) {
+    const project = store.project(projectId)
+    const next = String(name).trim().slice(0, 60)
+    if (!project || !next) return
+    project.name = next
+    store.save()
+    emitProjects()
+  },
+
   async removeProject(id) {
-    if (store.state.threads.some((t) => t.repos.some((r) => r.projectId === id))) {
+    if (store.state.threads.some((t) => t.projectIds.includes(id))) {
       throw new Error('This project still has threads. Delete them first.')
     }
     store.state.projects = store.state.projects.filter((p) => p.id !== id)
+    store.state.repos = store.state.repos.filter((r) => r.projectId !== id)
     store.save()
-    emit({ type: 'projects', projects: store.state.projects })
+    emitProjects()
   },
 
-  async listBranches(projectId) {
-    const project = store.project(projectId)
-    if (!project?.isGit) return { branches: [], current: null }
-    const [branches, current] = await Promise.all([
-      git.listBranches(project.path),
-      git.currentBranch(project.path)
-    ])
+  async rescanProjects() {
+    await rescan()
+  },
+
+  async listBranches(repoId) {
+    const repo = store.repo(repoId)
+    if (!repo?.isGit) return { branches: [], current: null }
+    const [branches, current] = await Promise.all([git.listBranches(repo.path), git.currentBranch(repo.path)])
     return { branches, current }
+  },
+
+  async addRepo(threadId, repoId) {
+    const thread = requireThread(threadId)
+    const repo = reposOf(thread).find((r) => r.id === repoId)
+    if (!repo) throw new Error('That repository is not in one of this thread\'s projects.')
+    if (thread.repos.some((r) => r.repoId === repo.id)) return
+    repoJoined(thread, await openRepo(thread, repo))
   },
 
   async createThread(input) {
@@ -169,68 +423,41 @@ const api: Api = {
     const prompt = input.prompt.trim()
     if (!prompt) throw new Error('Describe what this thread should do.')
 
+    await rescan()
+    const projectIds = projects.map((project) => project.id)
+    const available = store.state.repos.filter((repo) => projectIds.includes(repo.projectId))
+    if (!available.length) throw new Error(`${projects[0].name} has no folder to work in. Give it one in Settings.`)
+    // What is known to be needed now. The rest joins when the work reaches it.
+    const first = [...new Set(input.repoIds ?? [])]
+      .map((id) => available.find((repo) => repo.id === id))
+      .filter((repo): repo is Repo => Boolean(repo))
+    if (!first.length && available.length === 1) first.push(available[0])
+
     const id = randomUUID()
     const settings = store.state.settings
-    const ticket = (input.ticket.trim().toUpperCase() || (settings.jira.enabled ? findTicketKey(prompt) : '')).slice(0, 40)
+    const ticket = (input.ticket.trim().toUpperCase() || (hasTickets(integrationContext()) ? findTicketKey(prompt) : '')).slice(0, 40)
     // The ticket key is shown beside the title and leads the branch name; do not repeat it in either.
     const title = titleFrom(stripTicket(prompt, ticket))
     // One name for the thread's workspace folder and its branch in every repository.
     const name = `${ticket ? ticket + '-' : ''}${git.slugify(title)}-${id.slice(0, 6)}`
-    const branchName = `${settings.branchPrefix.trim()}${name}`
-
-    const repos: ThreadRepo[] = []
-    const folders = new Set<string>()
-    try {
-      for (const [index, project] of projects.entries()) {
-        // The folder may have become a repository (or stopped being one) since it was added.
-        project.isGit = await git.isRepo(project.path)
-        let folder = git.slugify(project.name)
-        while (folders.has(folder)) folder += '-2'
-        folders.add(folder)
-        if (project.isGit && input.isolated) {
-          const base = index === 0 ? input.baseBranch : undefined
-          const worktree = await git.createWorktree(project, name, folder, branchName, base)
-          repos.push({
-            projectId: project.id,
-            name: project.name,
-            cwd: worktree.path,
-            isolated: true,
-            branch: worktree.branch,
-            baseSha: worktree.baseSha,
-            baseBranch: base || ((await git.currentBranch(project.path)) ?? undefined)
-          })
-        } else {
-          repos.push({
-            projectId: project.id,
-            name: project.name,
-            cwd: project.path,
-            isolated: false,
-            branch: project.isGit ? ((await git.currentBranch(project.path)) ?? undefined) : undefined,
-            baseSha: project.isGit ? await git.headSha(project.path) : undefined
-          })
-        }
-      }
-    } catch (err) {
-      // Do not leave half a workspace behind when one repository fails.
-      for (const repo of repos) {
-        const project = store.project(repo.projectId)
-        if (repo.isolated && project) await git.removeWorktree(project.path, repo.cwd)
-      }
-      throw err
-    }
+    const isolated = input.isolated && available.some((repo) => repo.isGit)
 
     const now = Date.now()
     const thread: Thread = {
       id,
-      projectId: repos[0].projectId,
+      projectId: projectIds[0],
+      projectIds,
+      isolated,
+      workspace: isolated ? name : undefined,
+      branchName: isolated ? `${settings.branchPrefix.trim()}${name}` : undefined,
       title,
       titleEdited: false,
       goal: prompt,
       run: 'idle',
       state: 'open',
       unread: false,
-      cwd: repos[0].cwd,
-      repos,
+      cwd: '',
+      repos: [],
       permissionMode: input.permissionMode,
       model: input.model,
       effort: input.effort ?? '',
@@ -247,10 +474,86 @@ const api: Api = {
       updatedAt: now,
       lastViewedAt: now
     }
+    try {
+      for (const [index, repo] of first.entries()) await openRepo(thread, repo, index === 0 ? input.baseBranch : undefined)
+    } catch (err) {
+      // Do not leave half a workspace behind when one repository fails.
+      for (const repo of thread.repos) {
+        const source = store.repo(repo.repoId)
+        if (repo.isolated && source) await git.removeWorktree(source.path, repo.cwd)
+      }
+      throw err
+    }
+    opening.delete(id)
+    if (thread.repos.length) {
+      // Start inside the first repository, so its own Claude settings, skills and MCP servers apply.
+      thread.cwd = thread.repos[0].cwd
+    } else if (isolated) {
+      // Nothing is known yet: start in the folder the thread's checkouts will appear in.
+      thread.cwd = git.workspaceDir(name)
+      fs.mkdirSync(thread.cwd, { recursive: true })
+    } else {
+      thread.cwd = projects[0].folders[0]
+    }
     store.state.threads.push(thread)
     touch(thread)
     agents.send(id, prompt)
+    // Its ticket, the ticket's parent and any pull request of its branch link themselves.
+    refreshLinksSoon(thread, 300)
     return thread
+  },
+
+  async suggestThread(text) {
+    const prompt = String(text ?? '')
+    const ctx = integrationContext()
+    const suggestion: ThreadSuggestion = { projects: [], repos: [] }
+    const addProject = (projectId: string, reason: string): void => {
+      if (store.project(projectId) && !suggestion.projects.some((p) => p.projectId === projectId)) {
+        suggestion.projects.push({ projectId, reason })
+      }
+    }
+    const addRepo = (repoId: string, reason: string): void => {
+      const repo = store.repo(repoId)
+      if (!repo) return
+      if (!suggestion.repos.some((r) => r.repoId === repoId)) suggestion.repos.push({ repoId, reason })
+      addProject(repo.projectId, reason)
+    }
+    for (const project of store.state.projects) {
+      if (namedIn(prompt, project.name)) addProject(project.id, 'Named in your message')
+    }
+    for (const repo of store.state.repos) {
+      if (namedIn(prompt, repo.name) || namedIn(prompt, path.basename(repo.path))) addRepo(repo.id, 'Named in your message')
+    }
+
+    const key = hasTickets(ctx) ? findTicketKey(prompt) : ''
+    if (!key) return suggestion
+    try {
+      const found = await lookupTicket(key, ctx)
+      suggestion.ticket = { key: found.key, title: found.title, status: found.status }
+    } catch {
+      // Something that only looks like a ticket key, such as "UTF-8", or the ticket system is unreachable.
+      return suggestion
+    }
+    // Other threads on the same ticket show where the work lives.
+    for (const thread of [...store.state.threads].sort((a, b) => b.updatedAt - a.updatedAt)) {
+      if (thread.ticket !== key) continue
+      for (const projectId of thread.projectIds) addProject(projectId, `Used by another thread on ${key}`)
+      for (const repo of thread.repos) addRepo(repo.repoId, `Used by another thread on ${key}`)
+    }
+    // So does a branch named after the ticket.
+    await Promise.all(
+      store.state.repos
+        .filter((repo) => repo.isGit)
+        .map(async (repo) => {
+          const branches = await git.listBranches(repo.path)
+          if (branches.some((branch) => branch.toUpperCase().includes(key))) addRepo(repo.id, `Has a branch for ${key}`)
+        })
+    )
+    return suggestion
+  },
+
+  async refreshUsage() {
+    await agents.refreshUsage(15_000)
   },
 
   async send(threadId, text) {
@@ -302,6 +605,7 @@ const api: Api = {
       if (ticket !== thread.ticket) {
         thread.ticket = ticket
         thread.ticketTitle = undefined
+        refreshLinksSoon(thread, 100)
       }
     }
     touch(thread)
@@ -320,8 +624,14 @@ const api: Api = {
         emit({ type: 'thread', thread })
       }
     }
+    const arrived = [...next].filter((id) => !visible.has(id))
     visible = next
     store.save()
+    // What you are now looking at should be current, not minutes old.
+    for (const id of arrived) {
+      const thread = store.thread(id)
+      if (thread && Date.now() - (linkCache.get(id)?.at ?? 0) > 20_000) refreshLinksSoon(thread, 50)
+    }
   },
 
   async termOpen(threadId, cols, rows) {
@@ -348,14 +658,18 @@ const api: Api = {
     if (terminals.close(threadId)) await new Promise((resolve) => setTimeout(resolve, 400))
     if (removeWorktree) {
       for (const repo of thread.repos) {
-        const project = store.project(repo.projectId)
-        if (repo.isolated && project) await git.removeWorktree(project.path, repo.cwd)
+        const source = store.repo(repo.repoId)
+        if (repo.isolated && source) await git.removeWorktree(source.path, repo.cwd)
       }
+      // A thread that never opened a repository still has its empty folder.
+      if (thread.workspace) git.removeWorkspaceIfEmpty(path.join(git.workspaceDir(thread.workspace), 'x'))
     }
+    opening.delete(threadId)
     store.state.threads = store.state.threads.filter((t) => t.id !== threadId)
     store.deleteTranscript(threadId)
     store.save()
     visible.delete(threadId)
+    linkCache.delete(threadId)
     emit({ type: 'thread-removed', id: threadId })
   },
 
@@ -367,8 +681,8 @@ const api: Api = {
     const thread = requireThread(threadId)
     const all: FileChange[] = []
     for (const repo of thread.repos) {
-      const mine = thread.files.filter((f) => f.projectId === repo.projectId).map((f) => f.path)
-      const tag = { projectId: repo.projectId, repo: repo.name }
+      const mine = thread.files.filter((f) => f.repoId === repo.repoId).map((f) => f.path)
+      const tag = { repoId: repo.repoId, repo: repo.name }
       if (!repo.baseSha) {
         all.push(...mine.map((file) => ({ ...tag, path: file, status: 'modified' as const })))
         continue
@@ -381,14 +695,14 @@ const api: Api = {
     return all
   },
 
-  async getDiff(threadId, projectId, file) {
-    const repo = requireRepo(requireThread(threadId), projectId)
+  async getDiff(threadId, repoId, file) {
+    const repo = requireRepo(requireThread(threadId), repoId)
     resolveInRepo(repo, file)
     return git.diff(repo.cwd, repo.baseSha, file)
   },
 
-  async readFile(threadId, projectId, file) {
-    const repo = requireRepo(requireThread(threadId), projectId)
+  async readFile(threadId, repoId, file) {
+    const repo = requireRepo(requireThread(threadId), repoId)
     const abs = resolveInRepo(repo, file)
     const stat = await fs.promises.stat(abs)
     if (stat.size > 1_500_000) return '(File is too large to preview. Open it in your editor.)'
@@ -397,36 +711,29 @@ const api: Api = {
     return buffer.toString('utf8')
   },
 
-  async openInEditor(threadId, projectId, file) {
-    const repo = requireRepo(requireThread(threadId), projectId)
+  async openInEditor(threadId, repoId, file) {
+    const thread = requireThread(threadId)
+    // Without a repository: the folder the thread works from.
+    if (!repoId) return openPath(thread.cwd)
+    const repo = requireRepo(thread, repoId)
     await openPath(file ? resolveInRepo(repo, file) : repo.cwd)
   },
 
-  async revealThread(threadId, projectId) {
-    await shell.openPath(requireRepo(requireThread(threadId), projectId).cwd)
+  async revealThread(threadId, repoId) {
+    const thread = requireThread(threadId)
+    await shell.openPath(repoId ? requireRepo(thread, repoId).cwd : thread.cwd)
   },
 
   async refreshRecap(threadId) {
     await agents.recap(requireThread(threadId))
   },
 
-  async getLinks(threadId) {
+  async getLinks(threadId, fresh) {
     const thread = requireThread(threadId)
-    const groups = await linksFor(thread, integrationContext())
-    // Remember the ticket's title so the sidebar and the agent can use it without another lookup.
-    const items = groups.flatMap((g) => g.items)
-    const ticket = items.find((item) => item.relation === 'Ticket' && item.label === thread.ticket)
-    // Keep each link's state on the thread, so the sidebar and overview can show it at a glance.
-    const badges: LinkBadge[] = items
-      .filter((item) => item.kind && item.state && (item.kind === 'pr' || item === ticket))
-      .map((item) => ({ kind: item.kind!, state: item.state!, label: item.label, status: item.status ?? '', url: item.url }))
-    const failed = groups.some((group) => group.error)
-    const changed = !failed && JSON.stringify(badges) !== JSON.stringify(thread.badges)
-    if (changed) thread.badges = badges
-    if (ticket?.title && ticket.title !== thread.ticketTitle) thread.ticketTitle = ticket.title
-    else if (!changed) return groups
-    touch(thread)
-    return groups
+    const cached = linkCache.get(threadId)
+    // The watcher keeps this current; a panel that opens gets what is known right away.
+    if (cached && !fresh && Date.now() - cached.at < 30_000) return cached.groups
+    return refreshLinks(thread)
   },
 
   async linkPr(threadId, url, linked) {
@@ -440,6 +747,7 @@ const api: Api = {
       thread.prs.push(canonical)
     }
     touch(thread)
+    refreshLinksSoon(thread, 50)
   },
 
   async refreshSession(threadId) {
@@ -460,7 +768,7 @@ const api: Api = {
     const thread = requireThread(threadId)
     const out: ShipRepo[] = []
     for (const repo of thread.repos) {
-      const base: ShipRepo = { projectId: repo.projectId, name: repo.name, branch: repo.branch, dirty: 0, commits: 0, hasRemote: false }
+      const base: ShipRepo = { repoId: repo.repoId, name: repo.name, branch: repo.branch, dirty: 0, commits: 0, hasRemote: false }
       if (!repo.baseSha) {
         out.push({ ...base, blocked: 'Not a git repository.' })
         continue
@@ -472,7 +780,7 @@ const api: Api = {
       }
       const [status, target] = await Promise.all([
         git.branchStatus(repo.cwd, repo.baseSha),
-        github.target(repo, store.project(repo.projectId)?.path)
+        github.target(repo, store.repo(repo.repoId)?.path)
       ])
       out.push({ ...base, ...status, github: target ? { slug: target.slug, base: target.base } : undefined })
     }
@@ -485,7 +793,7 @@ const api: Api = {
     const message = input.message.trim()
     const results: ShipResult[] = []
     for (const repo of thread.repos) {
-      if (!input.projectIds.includes(repo.projectId) || !repo.isolated || !repo.branch) continue
+      if (!input.repoIds.includes(repo.repoId) || !repo.isolated || !repo.branch) continue
       const result: ShipResult = { repo: repo.name, committed: false, pushed: false }
       results.push(result)
       // One repository failing must not stop the others; say what happened instead.
@@ -508,7 +816,7 @@ const api: Api = {
         if (status.unpushed !== 0) await git.push(repo.cwd, repo.branch)
         result.pushed = true
         if (!input.pr) continue
-        const target = await github.target(repo, store.project(repo.projectId)?.path)
+        const target = await github.target(repo, store.repo(repo.repoId)?.path)
         if (!target) {
           result.note = 'Pushed. Its remote is not on GitHub, so open the pull request there yourself.'
           continue
@@ -544,6 +852,7 @@ const api: Api = {
     await agents.refreshFiles(thread)
     thread.updatedAt = Date.now()
     touch(thread)
+    refreshLinksSoon(thread)
     return results
   },
 
@@ -565,6 +874,7 @@ const api: Api = {
 
   async setSettings(patch) {
     const settings = store.state.settings
+    if (patch.theme === 'system' || patch.theme === 'light' || patch.theme === 'dark') settings.theme = patch.theme
     if (typeof patch.autoRecap === 'boolean') settings.autoRecap = patch.autoRecap
     if (typeof patch.notifications === 'boolean') settings.notifications = patch.notifications
     if (typeof patch.editorCommand === 'string') settings.editorCommand = patch.editorCommand.slice(0, 200)
@@ -585,12 +895,21 @@ const api: Api = {
     if (patch.github && typeof patch.github.enabled === 'boolean') settings.github.enabled = patch.github.enabled
     store.save()
     emit({ type: 'settings', settings })
+    // An integration switched on or off changes what every thread is linked to.
+    if (patch.jira || patch.github) {
+      linkCache.clear()
+      for (const id of visible) {
+        const thread = store.thread(id)
+        if (thread) refreshLinksSoon(thread, 100)
+      }
+    }
   },
 
   async setSecret(name, value) {
     if (name !== 'jira' && name !== 'github') throw new Error('Unknown secret')
     store.setSecret(name, String(value).trim())
     github.forgetTokens()
+    linkCache.clear()
     emit({ type: 'settings', settings: store.state.settings })
   },
 
@@ -605,7 +924,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 980,
     minHeight: 600,
-    backgroundColor: '#0e1014',
+    backgroundColor: store.state.settings.theme === 'dark' ? '#0e1014' : '#ffffff',
     title: 'AIDE',
     autoHideMenuBar: true,
     show: false,
@@ -651,6 +970,45 @@ void app.whenReady().then(() => {
     claudePath,
     openExternal: (url) => {
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    },
+    turnEnded: (thread) => refreshLinksSoon(thread),
+    reposFor: reposOf,
+    useRepo: async (thread, name) => {
+      let repo = repoNamed(thread, name)
+      if (!repo) {
+        // Perhaps cloned a moment ago.
+        await rescan()
+        repo = repoNamed(thread, name)
+      }
+      if (!repo) {
+        const names = reposOf(thread).map((r) => r.name)
+        throw new Error(`No repository named "${name}" in this thread's projects. There ${names.length === 1 ? 'is' : 'are'}: ${names.join(', ') || 'none'}.`)
+      }
+      const had = thread.repos.some((r) => r.repoId === repo.id)
+      const entry = await openRepo(thread, repo)
+      if (!had) repoJoined(thread, entry)
+      return entry
+    },
+    redirect: async (thread, file) => {
+      if (!thread.isolated || thread.repos.some((r) => isInside(file, r.cwd))) return undefined
+      const repo = reposOf(thread).find((r) => r.isGit && isInside(file, r.path))
+      if (!repo) return undefined
+      const had = thread.repos.some((r) => r.repoId === repo.id)
+      const entry = await openRepo(thread, repo)
+      if (!had) repoJoined(thread, entry)
+      // A repository the thread uses in place has nothing to redirect to.
+      if (!entry.isolated) return undefined
+      return { repo: entry, file: path.join(entry.cwd, path.relative(repo.path, file)) }
+    },
+    adoptRepo: async (thread, file) => {
+      if (thread.repos.some((r) => isInside(file, r.cwd))) return undefined
+      const repo = reposOf(thread).find((r) => isInside(file, r.path))
+      if (!repo || thread.repos.some((r) => r.repoId === repo.id)) return undefined
+      // Where the thread keeps checkouts of its own, a change to the original is not the thread's work.
+      if (thread.isolated && repo.isGit) return undefined
+      const entry = await openRepo(thread, repo)
+      repoJoined(thread, entry)
+      return entry
     }
   })
 
@@ -665,6 +1023,12 @@ void app.whenReady().then(() => {
   })
 
   createWindow()
+  void rescan().catch(() => undefined)
+  setInterval(() => void watchLinks().catch(() => undefined), 15_000).unref()
+  // Plan usage moves with every turn anywhere on the account; read it again now and then while you are here.
+  setInterval(() => {
+    if (win?.isFocused()) void agents.refreshUsage(5 * 60_000)
+  }, 60_000).unref()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

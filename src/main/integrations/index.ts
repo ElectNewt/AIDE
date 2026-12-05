@@ -27,6 +27,16 @@ export async function linksFor(thread: Thread, ctx: IntegrationContext): Promise
   return groups.filter((group): group is LinkGroup => Boolean(group))
 }
 
+/** Whether any enabled integration knows tickets, so a key in a thread's text or branch can be linked. */
+export function hasTickets(ctx: IntegrationContext): boolean {
+  return ALL.some((integration) => integration.enabled(ctx) && integration.lookupTicket)
+}
+
+/** Whether anything is enabled that can say something about a thread. */
+export function anyEnabled(ctx: IntegrationContext): boolean {
+  return ALL.some((integration) => integration.enabled(ctx))
+}
+
 export async function lookupTicket(key: string, ctx: IntegrationContext): Promise<TicketPreview> {
   const source = ALL.find((integration) => integration.enabled(ctx) && integration.lookupTicket)
   if (!source?.lookupTicket) throw new Error('Enable a ticket integration (such as Jira) in Settings first.')

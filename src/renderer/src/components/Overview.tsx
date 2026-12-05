@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { Thread } from '../../../shared/types'
 import { weinbergLoss } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, BUCKET_LABEL, bucketOf, loadLevel, overlapsFor, repoLabel, sortByRecent, statusLabel, type Bucket } from '../util'
+import { ago, BUCKET_LABEL, bucketOf, loadLevel, overlapsFor, placeLabel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges } from './icons'
 import { useNow } from './Sidebar'
 
@@ -16,7 +16,7 @@ function Card({ thread, now }: { thread: Thread; now: number }): React.JSX.Eleme
       <div className="card-top">
         <span className={`pill pill-${bucket} ${thread.run === 'error' ? 'pill-error' : ''}`}>{statusLabel(thread)}</span>
         <span className="muted small">
-          {repoLabel(thread)} · {ago(thread.updatedAt, now)}
+          {placeLabel(thread, useStore.getState().projects)} · {ago(thread.updatedAt, now)}
         </span>
       </div>
       <div className="card-title">
@@ -75,7 +75,7 @@ function useOverlapPairs(threads: Thread[]): { file: string; a: Thread; b: Threa
 
 function Welcome(): React.JSX.Element {
   const projects = useStore((s) => s.projects)
-  const { setDialog } = useStore.getState()
+  const { compose } = useStore.getState()
   return (
     <div className="welcome">
       <h1>One thread per task. The tool remembers; you don't have to.</h1>
@@ -101,7 +101,7 @@ function Welcome(): React.JSX.Element {
             Add a project folder
           </button>
         ) : (
-          <button className="btn primary" onClick={() => setDialog('new-thread')}>
+          <button className="btn primary" onClick={() => compose()}>
             Start your first thread
           </button>
         )}

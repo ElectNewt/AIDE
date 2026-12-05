@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ContextPanel } from './components/ContextPanel'
-import { DeleteDialog, NewThreadDialog, ParkDialog, SettingsDialog, ShipDialog, Switcher } from './components/Dialogs'
+import { DeleteDialog, ParkDialog, SettingsDialog, ShipDialog, Switcher } from './components/Dialogs'
+import { NewThread } from './components/NewThread'
 import { Overview } from './components/Overview'
 import { Sidebar } from './components/Sidebar'
 import { ThreadView } from './components/ThreadView'
@@ -69,6 +70,7 @@ export function App(): React.JSX.Element | null {
   const ready = useStore((s) => s.ready)
   const selected = useStore((s) => (s.selectedId ? s.threads[s.selectedId] : undefined))
   const split = useStore((s) => s.split)
+  const composing = useStore((s) => s.composing)
   const showContext = useStore((s) => s.showContext)
   const dialog = useStore((s) => s.dialog)
   const error = useStore((s) => s.error)
@@ -99,7 +101,7 @@ export function App(): React.JSX.Element | null {
       }
       if (!mod || e.altKey) return
       if (key === 'k') s.setDialog(s.dialog === 'switcher' ? null : 'switcher')
-      else if (key === 'n') s.setDialog('new-thread')
+      else if (key === 'n') s.compose()
       else if (key === 'j') jumpToNextNeedingYou()
       else if (key === 'o') s.select(null)
       else if (key === ',') s.setDialog('settings')
@@ -128,13 +130,14 @@ export function App(): React.JSX.Element | null {
           <SplitView left={split[0]} right={split[1]} />
         ) : selected ? (
           <ThreadView key={selected.id} thread={selected} />
+        ) : composing ? (
+          <NewThread />
         ) : (
           <Overview />
         )}
       </main>
       {context && <ContextPanel key={selected.id} thread={selected} />}
 
-      {dialog === 'new-thread' && <NewThreadDialog />}
       {dialog === 'switcher' && <Switcher />}
       {dialog === 'settings' && <SettingsDialog />}
       {dialog === 'park' && selected && <ParkDialog thread={selected} />}

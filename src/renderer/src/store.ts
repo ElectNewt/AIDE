@@ -1,6 +1,20 @@
 import { create } from 'zustand'
-import type { AideEvent, Api, Item, ModelOption, Project, Settings, Skill, Thread, ThreadFile } from '../../shared/types'
-import { disposeTerminal, routeTerminal } from './terminals'
+import type {
+  AccountUsage,
+  AideEvent,
+  Api,
+  Item,
+  LinkGroup,
+  ModelOption,
+  Project,
+  Repo,
+  Settings,
+  Skill,
+  Theme,
+  Thread,
+  ThreadFile
+} from '../../shared/types'
+import { disposeTerminal, retheme, routeTerminal } from './terminals'
 
 declare global {
   interface Window {
@@ -22,15 +36,39 @@ export const api = new Proxy({} as Api, {
 
 export const isMac = window.aide.platform === 'darwin'
 
-export type Dialog = 'new-thread' | 'switcher' | 'settings' | 'park' | 'delete' | 'ship' | null
+export type Dialog = 'switcher' | 'settings' | 'park' | 'delete' | 'ship' | null
+
+/** How the sidebar sorts threads into sections: by who has to act, or by the feature they belong to. */
+export type Grouping = 'status' | 'feature'
+
+const dark = window.matchMedia('(prefers-color-scheme: dark)')
+let theme: Theme = 'light'
+
+/** Puts the chosen look on the page; "system" follows the operating system, also when it changes. */
+function applyTheme(next: Theme): void {
+  theme = next
+  const resolved = next === 'system' ? (dark.matches ? 'dark' : 'light') : next
+  if (document.documentElement.dataset.theme === resolved) return
+  document.documentElement.dataset.theme = resolved
+  retheme()
+}
+dark.addEventListener('change', () => applyTheme(theme))
 
 interface UiState {
   ready: boolean
   projects: Project[]
+  repos: Repo[]
   threads: Record<string, Thread>
   settings: Settings
   /** Models this account can use, learned from the first agent run. */
   models: ModelOption[]
+  /** What the Claude account has used of its plan. */
+  usage: AccountUsage | null
+  /** What the integrations know about each thread, kept current by the main process. */
+  links: Record<string, LinkGroup[]>
+  /** Writing a new thread, in place of a thread or the overview. */
+  composing: boolean
+  grouping: Grouping
   items: Record<string, Item[]>
   stream: Record<string, string>
   /** What each thread's agent can run as "/name". */
@@ -59,6 +97,9 @@ interface UiState {
   select(id: string | null, itemId?: string): void
   /** Opens a thread next to the one on screen. */
   openBeside(id: string): void
+  /** Opens the page where a new thread is written. */
+  compose(): void
+  setGrouping(grouping: Grouping): void
   /** Moves your focus to a thread that is already on screen. */
   focusPane(id: string): void
   /** Closes one pane of the split; the other fills the window. */
@@ -94,9 +135,11 @@ const probedAt = new Map<string, number>()
 export const useStore = create<UiState>((set, get) => ({
   ready: false,
   projects: [],
+  repos: [],
   threads: {},
   settings: {
     autoRecap: true,
+    theme: 'light',
     notifications: true,
     editorCommand: 'code',
     defaultPermissionMode: 'acceptEdits',
@@ -108,6 +151,10 @@ export const useStore = create<UiState>((set, get) => ({
     github: { enabled: false, hasToken: false }
   },
   models: [],
+  usage: null,
+  links: {},
+  composing: false,
+  grouping: localStorage.getItem('aide.grouping') === 'feature' ? 'feature' : 'status',
   items: {},
   stream: {},
   skills: {},
@@ -127,11 +174,14 @@ export const useStore = create<UiState>((set, get) => ({
     if (initialised) return
     initialised = true
     const state = await api.getState()
+    applyTheme(state.settings.theme)
     set({
       ready: true,
       projects: state.projects,
+      repos: state.repos ?? [],
       settings: state.settings,
       models: state.models,
+      usage: state.usage ?? null,
       threads: Object.fromEntries(state.threads.map((t) => [t.id, t]))
     })
     window.aide.onEvent((event) => {
@@ -154,8 +204,11 @@ export const useStore = create<UiState>((set, get) => ({
             delete threads[event.id]
             // In a split, the remaining pane takes over.
             const stays = s.split?.includes(event.id) ? s.split.find((id) => id !== event.id) ?? null : undefined
+            const links = { ...s.links }
+            delete links[event.id]
             return {
               threads,
+              links,
               split: stays === undefined ? s.split : null,
               selectedId: stays !== undefined ? stays : s.selectedId === event.id ? null : s.selectedId,
               openFile: s.openFile?.threadId === event.id ? null : s.openFile
@@ -165,13 +218,20 @@ export const useStore = create<UiState>((set, get) => ({
           syncVisible(get())
           break
         case 'projects':
-          set({ projects: event.projects })
+          set({ projects: event.projects, repos: event.repos })
           break
         case 'settings':
+          applyTheme(event.settings.theme)
           set({ settings: event.settings })
           break
         case 'models':
           set({ models: event.models })
+          break
+        case 'usage':
+          set({ usage: event.usage })
+          break
+        case 'links':
+          set((s) => ({ links: { ...s.links, [event.threadId]: event.groups } }))
           break
         case 'skills':
           set((s) => ({ skills: { ...s.skills, [event.threadId]: event.skills } }))
@@ -206,7 +266,7 @@ export const useStore = create<UiState>((set, get) => ({
     const keepFile = openFile && !(focusItem && openFile.threadId === id) ? openFile : null
     if (id && (id === selectedId || split?.includes(id))) {
       // Already on screen: just move there.
-      set({ selectedId: id, dialog: null, focusItem, openFile: keepFile })
+      set({ selectedId: id, composing: false, dialog: null, focusItem, openFile: keepFile })
       syncVisible(get())
       return
     }
@@ -214,6 +274,7 @@ export const useStore = create<UiState>((set, get) => ({
     const awayMs = thread ? Date.now() - thread.lastViewedAt : 0
     set({
       selectedId: thread ? id : null,
+      composing: false,
       // In a split, the new thread takes the place of the pane you were in.
       split: thread && id && split ? (split.map((pane) => (pane === selectedId ? id : pane)) as [string, string]) : null,
       dialog: null,
@@ -230,6 +291,16 @@ export const useStore = create<UiState>((set, get) => ({
     if (thread && !items[thread.id]) {
       void api.getTranscript(thread.id).then((list) => set((s) => ({ items: { ...s.items, [thread.id]: list } })))
     }
+  },
+
+  compose() {
+    set({ composing: true, selectedId: null, split: null, dialog: null, openFile: null, focusItem: null, reentry: null })
+    syncVisible(get())
+  },
+
+  setGrouping(grouping) {
+    localStorage.setItem('aide.grouping', grouping)
+    set({ grouping })
   },
 
   openBeside(id) {

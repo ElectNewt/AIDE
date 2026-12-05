@@ -1,10 +1,11 @@
 import { app, safeStorage } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AppState, Item, Project, SearchHit, SecretName, Settings, Thread, ThreadFile } from '../shared/types'
+import type { AppState, Item, Project, Repo, SearchHit, SecretName, Settings, Thread, ThreadFile } from '../shared/types'
 import { describeTool } from '../shared/tools'
 
 const DEFAULT_SETTINGS: Settings = {
+  theme: 'light',
   autoRecap: true,
   notifications: true,
   editorCommand: 'code',
@@ -19,10 +20,21 @@ const DEFAULT_SETTINGS: Settings = {
 
 /** Shape of a thread saved before threads could span several repositories. */
 interface LegacyThread {
-  isolated?: boolean
   branch?: string
   baseSha?: string
-  files?: (string | ThreadFile)[]
+  files?: (string | ThreadFile | LegacyFile)[]
+}
+
+/** A changed file saved when a repository and a project were the same thing. */
+interface LegacyFile {
+  projectId: string
+  path: string
+}
+
+/** A project saved when a project was one folder. */
+interface LegacyProject {
+  path?: string
+  isGit?: boolean
 }
 
 /**
@@ -54,7 +66,20 @@ export class Store {
     } catch {
       // First run, or an unreadable file: start clean.
     }
-    const projects = raw.projects ?? []
+    const repos: Repo[] = raw.repos ?? []
+    const projects = (raw.projects ?? []).map((project) => {
+      const legacy = project as Project & LegacyProject
+      if (!Array.isArray(project.folders)) {
+        project.folders = legacy.path ? [legacy.path] : []
+        // What used to be the project is now its one repository, under the same id, so threads keep pointing at it.
+        if (legacy.path && !repos.some((repo) => repo.id === project.id)) {
+          repos.push({ id: project.id, projectId: project.id, name: project.name, path: legacy.path, isGit: Boolean(legacy.isGit) })
+        }
+        delete legacy.path
+        delete legacy.isGit
+      }
+      return project
+    })
     const threads = (raw.threads ?? []).map((t) => {
       // An agent cannot survive an app restart; say so rather than show a stale spinner.
       if (t.run === 'working' || t.run === 'blocked') {
@@ -65,7 +90,7 @@ export class Store {
         t.lastError = 'Interrupted when AIDE was closed. Send a message to continue.'
       }
       t.recapPending = false
-      return this.migrate(t, projects)
+      return this.migrate(t, repos)
     })
     const saved = (raw.settings ?? {}) as Partial<Settings>
     const settings: Settings = {
@@ -76,30 +101,34 @@ export class Store {
     }
     // The open-thread limit is gone; drop it from files saved by earlier versions.
     delete (settings as unknown as Record<string, unknown>).wipLimit
-    return { projects, threads, settings, models: raw.models ?? [] }
+    return { projects, repos, threads, settings, models: raw.models ?? [] }
   }
 
   /** Brings a thread saved by an older version up to the current shape. */
-  private migrate(thread: Thread, projects: Project[]): Thread {
+  private migrate(thread: Thread, repos: Repo[]): Thread {
     const legacy = thread as Thread & LegacyThread
     if (!Array.isArray(thread.repos)) {
       thread.repos = [
         {
+          repoId: thread.projectId,
           projectId: thread.projectId,
-          name: projects.find((p) => p.id === thread.projectId)?.name ?? path.basename(thread.cwd),
+          name: repos.find((r) => r.id === thread.projectId)?.name ?? path.basename(thread.cwd),
           cwd: thread.cwd,
-          isolated: Boolean(legacy.isolated),
+          isolated: Boolean(thread.isolated),
           branch: legacy.branch,
           baseSha: legacy.baseSha
         }
       ]
-      delete legacy.isolated
       delete legacy.branch
       delete legacy.baseSha
     }
+    // Saved when a repository and a project were the same thing: the id it has is the repository's.
+    for (const repo of thread.repos) repo.repoId ??= repo.projectId
     thread.files = (legacy.files ?? []).map((f) =>
-      typeof f === 'string' ? { projectId: thread.projectId, path: f } : f
+      typeof f === 'string' ? { repoId: thread.projectId, path: f } : { repoId: 'repoId' in f ? f.repoId : (f as LegacyFile).projectId, path: f.path }
     )
+    thread.projectIds ??= [...new Set([thread.projectId, ...thread.repos.map((repo) => repo.projectId)])]
+    thread.isolated = typeof thread.isolated === 'boolean' ? thread.isolated : thread.repos.some((repo) => repo.isolated)
     thread.model ??= ''
     thread.effort ??= ''
     thread.ticket ??= ''
@@ -118,7 +147,8 @@ export class Store {
   flush(): void {
     clearTimeout(this.timer)
     const tmp = this.file + '.tmp'
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2))
+    // Plan usage is read fresh every time the app runs.
+    fs.writeFileSync(tmp, JSON.stringify({ ...this.state, usage: undefined }, null, 2))
     fs.renameSync(tmp, this.file)
   }
 
@@ -128,6 +158,10 @@ export class Store {
 
   project(id: string): Project | undefined {
     return this.state.projects.find((p) => p.id === id)
+  }
+
+  repo(id: string): Repo | undefined {
+    return this.state.repos.find((r) => r.id === id)
   }
 
   /* ---------- secrets: integration tokens, encrypted with the OS keychain ---------- */

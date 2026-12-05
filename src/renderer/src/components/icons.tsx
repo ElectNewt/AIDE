@@ -102,3 +102,115 @@ export function Badges({ badges }: { badges: LinkBadge[] }): React.JSX.Element |
     </span>
   )
 }
+
+const PATHS = {
+  search: <path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zm3.6-1.4L14 14" />,
+  gear: (
+    <>
+      <circle cx="8" cy="8" r="2.1" />
+      <path d="M8 1.6v1.7M8 12.7v1.7M1.6 8h1.7M12.7 8h1.7M3.5 3.5l1.2 1.2M11.3 11.3l1.2 1.2M12.5 3.5l-1.2 1.2M4.7 11.3l-1.2 1.2" />
+    </>
+  ),
+  plus: <path d="M8 3v10M3 8h10" />,
+  home: <path d="M2.5 7.5 8 2.8l5.5 4.7M4 6.6V13h8V6.6" />,
+  check: <path d="M3.2 8.4 6.4 11.5 12.8 4.8" />,
+  terminal: (
+    <>
+      <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="1.8" />
+      <path d="M4.5 6.2 6.7 8 4.5 9.8M8.2 10h3" />
+    </>
+  ),
+  split: (
+    <>
+      <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="1.8" />
+      <path d="M8 2.7v10.6" />
+    </>
+  ),
+  unsplit: (
+    <>
+      <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="1.8" />
+      <path d="M8 2.7v10.6M10 6.4l2.4 3.2M12.4 6.4 10 9.6" />
+    </>
+  ),
+  panel: (
+    <>
+      <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="1.8" />
+      <path d="M10.2 2.7v10.6" />
+    </>
+  ),
+  folder: <path d="M1.8 4.2c0-.6.4-1 1-1h3l1.3 1.5h6.1c.6 0 1 .4 1 1v6.1c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1z" />,
+  branch: (
+    <>
+      <circle cx="4.5" cy="3.6" r="1.6" />
+      <circle cx="4.5" cy="12.4" r="1.6" />
+      <circle cx="11.5" cy="5.6" r="1.6" />
+      <path d="M4.5 5.2v5.6M11.5 7.2c0 2.4-3 2.2-7 3" />
+    </>
+  ),
+  send: <path d="M8 13V3.4M3.8 7.4 8 3.2l4.2 4.2" />,
+  stop: <rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.2" fill="currentColor" stroke="none" />,
+  copy: (
+    <>
+      <rect x="5.4" y="5.4" width="8" height="8" rx="1.5" />
+      <path d="M10.6 5.2V3.9c0-.7-.5-1.2-1.2-1.2H3.9c-.7 0-1.2.5-1.2 1.2v5.5c0 .7.5 1.2 1.2 1.2h1.3" />
+    </>
+  ),
+  external: <path d="M9.2 2.8h4v4M13 3 7.6 8.4M11.4 9.4v2.8c0 .6-.4 1-1 1H3.8c-.6 0-1-.4-1-1V5.6c0-.6.4-1 1-1h2.8" />,
+  more: (
+    <>
+      <circle cx="3.5" cy="8" r="1" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+      <circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none" />
+    </>
+  ),
+  close: <path d="M4 4l8 8M12 4l-8 8" />,
+  refresh: <path d="M13 3.2v3.2H9.8M3 12.8V9.6h3.2M12.6 6.4A5 5 0 0 0 3.9 5M3.4 9.6a5 5 0 0 0 8.7 1.4" />,
+  session: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 4.6V8l2.3 1.6" />
+    </>
+  )
+}
+
+export type IconName = keyof typeof PATHS
+
+/** The app's small line icons, drawn at 16×16 in the colour of the text around them. */
+export function Icon({ name, size = 15 }: { name: IconName; size?: number }): React.JSX.Element {
+  return (
+    <svg
+      className="icon"
+      viewBox="0 0 16 16"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {PATHS[name]}
+    </svg>
+  )
+}
+
+/** A ring that fills with a share of something, such as the context window. */
+export function Ring({ percent, size = 16 }: { percent: number; size?: number }): React.JSX.Element {
+  const r = 6
+  const around = 2 * Math.PI * r
+  return (
+    <svg className="ring" viewBox="0 0 16 16" width={size} height={size} fill="none" strokeWidth="2.2" aria-hidden="true">
+      <circle className="ring-track" cx="8" cy="8" r={r} />
+      <circle
+        className="ring-fill"
+        cx="8"
+        cy="8"
+        r={r}
+        strokeDasharray={`${(Math.max(0, Math.min(100, percent)) / 100) * around} ${around}`}
+        strokeLinecap="round"
+        transform="rotate(-90 8 8)"
+      />
+    </svg>
+  )
+}

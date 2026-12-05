@@ -20,14 +20,14 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
   const [mode, setMode] = useState<'diff' | 'file'>('diff')
   const [diff, setDiff] = useState<string | null>(null)
   const [content, setContent] = useState<string | null>(null)
-  const { projectId, path: file } = target
-  const repo = thread.repos.find((r) => r.projectId === projectId)
+  const { repoId, path: file } = target
+  const repo = thread.repos.find((r) => r.repoId === repoId)
 
   useEffect(() => {
     let live = true
     setDiff(null)
     setContent(null)
-    void api.getDiff(thread.id, projectId, file).then(
+    void api.getDiff(thread.id, repoId, file).then(
       (text) => {
         if (!live) return
         setDiff(text)
@@ -35,14 +35,14 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
       },
       () => live && setDiff('')
     )
-    void api.readFile(thread.id, projectId, file).then(
+    void api.readFile(thread.id, repoId, file).then(
       (text) => live && setContent(text),
       () => live && setContent('(This file no longer exists in the thread.)')
     )
     return () => {
       live = false
     }
-  }, [thread.id, projectId, file, thread.updatedAt])
+  }, [thread.id, repoId, file, thread.updatedAt])
 
   return (
     <div className="diffview">
@@ -59,7 +59,7 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
             Whole file
           </button>
         </div>
-        <button className="btn" onClick={() => void attempt(api.openInEditor(thread.id, projectId, file))}>
+        <button className="btn" onClick={() => void attempt(api.openInEditor(thread.id, repoId, file))}>
           Open in editor
         </button>
         <button className="btn ghost" onClick={() => useStore.getState().setOpenFile(null)}>

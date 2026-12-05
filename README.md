@@ -5,13 +5,30 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 ## What it does
 
 - **One thread per task.** Each thread is a Claude Code session with its own conversation, plan, changed
-  files and status.
-- **A worktree per thread.** In a git repository every thread gets its own worktree and branch
-  (`aide/<task>`), under `~/.aide/worktrees`, so parallel agents cannot overwrite each other.
+  files and status. You start one by writing what you want (`Ctrl+N`); nothing else has to be filled in.
+- **Projects, not repositories.** A project is an area of work: a product, a client, a team's services. You
+  give it the folder its repositories are in (or several folders) and AIDE finds the repositories itself,
+  also ones you clone later. A project that is a single repository works the same way.
+- **Repositories join as the work reaches them.** You do not say up front which repositories a task
+  touches. The ones you name in your message are there from the start; the agent reads the rest of the
+  project freely and takes a repository into use the moment it has to change it. You can also add one from
+  the thread's panel.
+- **A worktree per thread and repository.** Every repository a thread changes gets its own worktree and
+  branch (`aide/<task>`), under `~/.aide/worktrees/<thread>/`, so parallel agents cannot overwrite each
+  other. The original checkouts are never written to: an edit aimed at one is turned away and pointed at
+  the thread's own copy.
+- **Everything links itself.** A ticket key in your message or in the branch name links the ticket, its
+  parent and the pull requests of the thread's branches, and they are kept up to date while the app is
+  open: the thread you are looking at every minute, the others every few minutes.
 - **"Where was I?"** After every turn AIDE writes a short summary of where the thread stands and what the
   next move is. Come back after a while and it greets you with that instead of a wall of chat.
-- **Sorted by who has to act.** The sidebar groups threads into *Needs you*, *Working*, *Your move*,
-  *Parked* and *Done*, not by project.
+- **Sorted by who has to act, or by feature.** The sidebar groups threads into *Needs you*, *Working*,
+  *Your move*, *Parked* and *Done*, or, with one click, by ticket (and by project for work without one).
+- **The session at a glance.** Each thread shows its model and effort, how full its context window is, what
+  it has cost, and how much of your Claude plan's 5-hour and weekly limits is used and when they start
+  again. The command to open the same session in Claude Code (`claude --resume …`) is one click away.
+- **Only this thread's things.** The side panel shows the thread's ticket, then each project with the
+  repositories this thread uses: branch, pull request and only the files this thread changed.
 - **Overlap alarm.** If two live threads change the same file, both are flagged, so you do not end up with
   two agents fixing the same bug in different ways.
 - **A load meter, not a limit.** It shows how many threads you have open and Weinberg's estimate of what
@@ -22,8 +39,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Review without leaving.** See each thread's diff against the commit it started from, or open the
   worktree in your editor.
 - **Several repositories per thread.** A task that touches more than one repository gets a worktree and the
-  same branch name in each, side by side under `~/.aide/worktrees/<thread>/`. The first repository is the
-  agent's working folder; the others are added as extra folders, and their `CLAUDE.md` files are read too.
+  same branch name in each, side by side under `~/.aide/worktrees/<thread>/`. A thread that starts in a
+  known repository works from inside it, so that repository's own Claude settings, skills and MCP servers
+  apply; one that starts with none works from the folder its worktrees appear in.
 - **Model and effort per thread.** Pick the model and how hard it thinks when you start a thread, and change
   either at any time under the message box, also mid-conversation. The lists are the ones your account
   offers.
@@ -36,6 +54,7 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   a server that needs a sign-in gets a **Sign in** button that runs its sign-in in your browser.
 - **Commit, push, pull request.** From the thread: commit its changes, push its branch and open the pull
   request, per repository. The pull request then shows up in the thread's links.
+- **Light or dark.** Light by default; Settings has the choice, including following the system.
 - **Search every conversation.** The switcher (`Ctrl+K`) also looks inside all conversations and jumps to
   the message it finds.
 - **A terminal in every thread.** A real shell that opens in the thread's own folder (its worktree), under
@@ -45,8 +64,8 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Two threads side by side.** Open a second thread beside the current one: the split button in the
   header, Ctrl/⌘+click in the sidebar, or Ctrl+Enter in the switcher. The side panel follows the pane you
   are in, and both threads count as seen.
-- **Links to the outside world.** Optional integrations, switched on in Settings, add a Links panel to each
-  thread. See below.
+- **Links to the outside world.** Optional integrations, switched on in Settings, show a thread's ticket and pull requests in
+  its panel. See below.
 
 ## Integrations
 
@@ -55,8 +74,8 @@ All off by default, so the app stays clean where you do not use them.
 A thread's links are only what belongs to that thread, each with an icon and colour for its state, which
 the sidebar and overview repeat in small.
 
-- **Jira.** Give a thread a ticket key (typed, fetched in the new-thread dialog, or picked up from the first
-  line of your brief). The Links panel then shows the ticket and its parent with their status, and the agent
+- **Jira.** Name a ticket key in your message and the thread is linked to it; a thread without one takes the
+  key from its branch name. The panel then shows the ticket and its parent with their status, and the agent
   is told which ticket the work belongs to. The key leads the branch name
   (`aide/SHOP-482-fix-stale-cache-1a2b3c`; the prefix is a setting). Works with Jira Cloud (email + API
   token) and Data Center (personal access token).
@@ -73,7 +92,7 @@ system (Windows data protection, macOS Keychain), never shown again, and only se
 belong to.
 
 To add another system, implement the small `Integration` interface in `src/main/integrations/types.ts` and
-register it in `src/main/integrations/index.ts`; the Links panel renders whatever it returns.
+register it in `src/main/integrations/index.ts`; the panel renders whatever it returns.
 
 ## Requirements
 
@@ -120,6 +139,7 @@ platform-specific.
 src/shared     types and helpers used by both processes
 src/main       Electron main process
   index.ts       window, IPC API
+  projects.ts    finds the repositories in a project's folders
   agent.ts       agent sessions (Claude Agent SDK), permissions, recaps
   git.ts         worktrees, changed files, diffs
   terminal.ts    one shell per thread (node-pty)

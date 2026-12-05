@@ -23,12 +23,26 @@ export const EFFORTS: { value: Effort; label: string }[] = [
   { value: 'max', label: 'Max effort' }
 ]
 
+/**
+ * A project is an area of work, such as a product or a client: not one
+ * repository. Its code lives in the repositories found in its folders, and a
+ * thread picks up the ones it turns out to need.
+ */
 export interface Project {
   id: string
   name: string
+  /** Folders that are a repository themselves or hold repositories. */
+  folders: string[]
+  createdAt: number
+}
+
+/** A repository of a project, or a plain folder when the project's folder is not under git. */
+export interface Repo {
+  id: string
+  projectId: string
+  name: string
   path: string
   isGit: boolean
-  createdAt: number
 }
 
 export interface PlanItem {
@@ -54,8 +68,10 @@ export interface PendingRequest {
   canAlways: boolean
 }
 
-/** One repository a thread works in. A thread has one or more; the first is the primary. */
+/** One repository a thread works in. A thread starts with those it is known to need and picks up more as it goes. */
 export interface ThreadRepo {
+  repoId: string
+  /** The project this repository belongs to. */
   projectId: string
   name: string
   /** Folder the agent works in: the thread's worktree of this repo, or the project folder itself. */
@@ -70,7 +86,7 @@ export interface ThreadRepo {
 
 /** A file a thread has changed, identified by repository and repo-relative path. */
 export interface ThreadFile {
-  projectId: string
+  repoId: string
   path: string
 }
 
@@ -120,10 +136,47 @@ export interface LinkBadge {
   url: string
 }
 
+/** How full the session's context window is, as Claude Code itself counts it. */
+export interface ContextUsage {
+  tokens: number
+  max: number
+  /** 0 to 100. */
+  percent: number
+  at: number
+}
+
+/** One of the account's usage windows, such as the 5-hour session or the week. */
+export interface UsageLimit {
+  /** session: the 5-hour window. weekly: all models over 7 days. model: one model over 7 days. */
+  kind: 'session' | 'weekly' | 'model'
+  label: string
+  /** 0 to 100. */
+  percent: number
+  /** When the window starts again, in epoch milliseconds. */
+  resetsAt?: number
+}
+
+/** What the Claude account has used of its plan. Absent for API-key and cloud-provider accounts. */
+export interface AccountUsage {
+  plan?: string
+  limits: UsageLimit[]
+  /** Set when Claude reports a limit as nearly or fully used. */
+  status?: 'allowed' | 'allowed_warning' | 'rejected'
+  at: number
+}
+
 export interface Thread {
   id: string
-  /** The primary repository's project. */
+  /** The first of the thread's projects. */
   projectId: string
+  /** The projects this thread works in; its repositories come from these. */
+  projectIds: string[]
+  /** Whether each repository gets a worktree and branch of its own for this thread. */
+  isolated: boolean
+  /** Name of the thread's folder under ~/.aide/worktrees, which holds its worktrees. */
+  workspace?: string
+  /** The branch this thread creates in every repository it changes. */
+  branchName?: string
   title: string
   titleEdited: boolean
   /** The first thing you asked for: what this thread exists to do. */
@@ -132,7 +185,7 @@ export interface Thread {
   state: ThreadState
   unread: boolean
   sessionId?: string
-  /** The primary repository's working folder; the agent starts here. */
+  /** Where the agent starts: the thread's only repository, or the folder that holds all of them. */
   cwd: string
   repos: ThreadRepo[]
   permissionMode: PermissionMode
@@ -163,6 +216,10 @@ export interface Thread {
   activity?: string
   lastError?: string
   pending?: PendingRequest
+  /** How full this thread's Claude Code session is; read from the session after each step. */
+  context?: ContextUsage
+  /** When the turn that is running began. */
+  turnStartedAt?: number
   costUsd: number
   createdAt: number
   updatedAt: number
@@ -185,7 +242,7 @@ export type Item =
   | { id: string; kind: 'notice'; text: string; level: 'info' | 'error'; ts: number }
 
 export interface FileChange {
-  projectId: string
+  repoId: string
   repo: string
   path: string
   status: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked'
@@ -218,6 +275,8 @@ export interface LinkItem {
   kind?: 'ticket' | 'pr'
   state?: LinkState
   facts?: LinkFact[]
+  /** The repository of the thread this belongs to, for a pull request. */
+  repoId?: string
   /** You attached this yourself, so you can detach it. */
   removable?: boolean
 }
@@ -257,7 +316,10 @@ export interface GithubAuth {
 
 export type SecretName = 'jira' | 'github'
 
+export type Theme = 'system' | 'light' | 'dark'
+
 export interface Settings {
+  theme: Theme
   autoRecap: boolean
   notifications: boolean
   editorCommand: string
@@ -282,17 +344,23 @@ export type SettingsPatch = Partial<
 
 export interface AppState {
   projects: Project[]
+  /** The repositories found in the projects' folders. */
+  repos: Repo[]
   threads: Thread[]
   settings: Settings
   models: ModelOption[]
+  /** Not saved: read from Claude Code while the app runs. */
+  usage?: AccountUsage
 }
 
 export type AideEvent =
   | { type: 'thread'; thread: Thread }
   | { type: 'thread-removed'; id: string }
-  | { type: 'projects'; projects: Project[] }
+  | { type: 'projects'; projects: Project[]; repos: Repo[] }
   | { type: 'settings'; settings: Settings }
   | { type: 'models'; models: ModelOption[] }
+  | { type: 'usage'; usage: AccountUsage }
+  | { type: 'links'; threadId: string; groups: LinkGroup[] }
   | { type: 'skills'; threadId: string; skills: Skill[] }
   | { type: 'item'; threadId: string; item: Item }
   | { type: 'stream'; threadId: string; text: string }
@@ -308,16 +376,28 @@ export interface RequestResponse {
 }
 
 export interface NewThreadInput {
-  /** Repositories the thread works in; the first is the primary. */
+  /** The projects the thread works in. */
   projectIds: string[]
+  /** Repositories already known to be needed. The rest are picked up as the work reaches them. */
+  repoIds: string[]
   prompt: string
   isolated: boolean
-  /** Branch of the primary repository to start from. Other repositories start from their current HEAD. */
+  /** Branch of the first known repository to start from. Other repositories start from their current HEAD. */
   baseBranch?: string
   permissionMode: PermissionMode
   model: string
   effort: Effort
   ticket: string
+}
+
+/** What AIDE worked out from the text of a new thread, before you start it. */
+export interface ThreadSuggestion {
+  /** The ticket named in the text, when the ticket integration knows it. */
+  ticket?: { key: string; title: string; status?: string; state?: LinkState }
+  /** Projects this work most likely belongs to, most likely first, each with the reason. */
+  projects: { projectId: string; reason: string }[]
+  /** Repositories it certainly touches, each with the reason. */
+  repos: { repoId: string; reason: string }[]
 }
 
 export type ThreadPatch = Partial<
@@ -326,7 +406,7 @@ export type ThreadPatch = Partial<
 
 /** Where one repository of a thread stands on its way to a pull request. */
 export interface ShipRepo {
-  projectId: string
+  repoId: string
   name: string
   branch?: string
   /** Files changed but not committed. */
@@ -343,7 +423,7 @@ export interface ShipRepo {
 }
 
 export interface ShipInput {
-  projectIds: string[]
+  repoIds: string[]
   message: string
   push: boolean
   /** Open a pull request for each pushed repository that is on GitHub. */
@@ -381,9 +461,18 @@ export interface TicketPreview {
 /** Everything the UI can ask the main process to do. */
 export interface Api {
   getState(): Promise<AppState>
+  /** Asks for a folder and makes it a project; the repositories in it are found by themselves. */
   addProject(): Promise<Project | null>
+  /** Asks for another folder for a project whose repositories are not all in one place. */
+  addProjectFolder(projectId: string): Promise<void>
+  removeProjectFolder(projectId: string, folder: string): Promise<void>
+  renameProject(projectId: string, name: string): Promise<void>
   removeProject(id: string): Promise<void>
-  listBranches(projectId: string): Promise<{ branches: string[]; current: string | null }>
+  /** Looks through the projects' folders again, for repositories cloned or removed meanwhile. */
+  rescanProjects(): Promise<void>
+  listBranches(repoId: string): Promise<{ branches: string[]; current: string | null }>
+  /** Gives a thread a repository of one of its projects, with a worktree of its own where the thread uses them. */
+  addRepo(threadId: string, repoId: string): Promise<void>
   createThread(input: NewThreadInput): Promise<Thread>
   /** Sends a message. While the agent is busy it is queued and sent when the turn ends. */
   send(threadId: string, text: string): Promise<void>
@@ -401,13 +490,13 @@ export interface Api {
   deleteThread(threadId: string, removeWorktree: boolean): Promise<void>
   getTranscript(threadId: string): Promise<Item[]>
   getChanges(threadId: string): Promise<FileChange[]>
-  getDiff(threadId: string, projectId: string, file: string): Promise<string>
-  readFile(threadId: string, projectId: string, file: string): Promise<string>
-  openInEditor(threadId: string, projectId?: string, file?: string): Promise<void>
-  revealThread(threadId: string, projectId?: string): Promise<void>
+  getDiff(threadId: string, repoId: string, file: string): Promise<string>
+  readFile(threadId: string, repoId: string, file: string): Promise<string>
+  openInEditor(threadId: string, repoId?: string, file?: string): Promise<void>
+  revealThread(threadId: string, repoId?: string): Promise<void>
   refreshRecap(threadId: string): Promise<void>
   /** What the enabled integrations know about this thread: ticket, parent, pull requests. */
-  getLinks(threadId: string): Promise<LinkGroup[]>
+  getLinks(threadId: string, fresh?: boolean): Promise<LinkGroup[]>
   /** Attaches a pull request to the thread by its URL, or detaches one you attached. */
   linkPr(threadId: string, url: string, linked: boolean): Promise<void>
   /** Reads the thread's skills and MCP servers from Claude Code without spending a turn. */
@@ -423,6 +512,10 @@ export interface Api {
   githubAuth(): Promise<GithubAuth>
   /** Signs in to GitHub in the browser through git's credential manager. */
   githubSignIn(): Promise<GithubAuth>
+  /** Reads a new thread's text for its ticket and the repositories it is about. */
+  suggestThread(prompt: string): Promise<ThreadSuggestion>
+  /** Reads the account's plan usage again. */
+  refreshUsage(): Promise<void>
   /** Looks a ticket up in the enabled ticket integration, to start a thread from it. */
   lookupTicket(key: string): Promise<TicketPreview>
   setSettings(patch: SettingsPatch): Promise<void>

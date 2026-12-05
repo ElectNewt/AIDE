@@ -43,23 +43,50 @@ function start(threadId: string, t: Live): void {
   )
 }
 
+const cssColor = (name: string, fallback: string): string =>
+  getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
+
+/** The terminal's colours, taken from the page so it follows the light or dark look. */
+function palette(): NonNullable<ConstructorParameters<typeof Terminal>[0]>['theme'] {
+  return {
+    background: cssColor('--term-bg', '#ffffff'),
+    foreground: cssColor('--text', '#1f2328'),
+    cursor: cssColor('--accent', '#2f6feb'),
+    selectionBackground: cssColor('--select', 'rgba(47, 111, 235, 0.25)'),
+    black: cssColor('--term-black', '#1f2328'),
+    red: cssColor('--term-red', '#c62f2f'),
+    green: cssColor('--term-green', '#1a7f37'),
+    yellow: cssColor('--term-yellow', '#8a5a00'),
+    blue: cssColor('--term-blue', '#0969da'),
+    magenta: cssColor('--term-magenta', '#8250df'),
+    cyan: cssColor('--term-cyan', '#1b7c83'),
+    white: cssColor('--term-white', '#6e7781'),
+    brightBlack: cssColor('--term-bright-black', '#57606a'),
+    brightRed: cssColor('--term-red', '#c62f2f'),
+    brightGreen: cssColor('--term-green', '#1a7f37'),
+    brightYellow: cssColor('--term-yellow', '#8a5a00'),
+    brightBlue: cssColor('--term-blue', '#0969da'),
+    brightMagenta: cssColor('--term-magenta', '#8250df'),
+    brightCyan: cssColor('--term-cyan', '#1b7c83'),
+    brightWhite: cssColor('--term-bright-white', '#8c959f')
+  }
+}
+
+/** Gives every open terminal the colours of the look that was just switched to. */
+export function retheme(): void {
+  for (const t of live.values()) t.term.options.theme = palette()
+}
+
 function create(threadId: string): Live {
   const host = document.createElement('div')
   host.className = 'terminal-host'
-  const css = getComputedStyle(document.documentElement)
-  const color = (name: string, fallback: string): string => css.getPropertyValue(name).trim() || fallback
   const term = new Terminal({
-    fontFamily: color('--mono', 'monospace'),
+    fontFamily: cssColor('--mono', 'monospace'),
     fontSize: 13,
     lineHeight: 1.2,
     cursorBlink: true,
     scrollback: 8000,
-    theme: {
-      background: color('--bg', '#0e1014'),
-      foreground: color('--text', '#e4e7ee'),
-      cursor: color('--accent', '#7aa2ff'),
-      selectionBackground: 'rgba(122, 162, 255, 0.3)'
-    }
+    theme: palette()
   })
   const fit = new FitAddon()
   term.loadAddon(fit)

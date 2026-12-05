@@ -1,22 +1,18 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Effort, Item, PendingRequest, PermissionMode, Skill, Thread } from '../../../shared/types'
+import type { Item, PendingRequest, Skill, Thread } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
-import { bucketOf, duration, effortChoices, modelChoices, repoLabel, shownEffort, shownModel, statusLabel } from '../util'
+import { bucketOf, duration, elapsed, placeLabel, statusLabel, tokens, usageLevel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
 import { DiffView } from './DiffView'
+import { Badges, Icon, Ring } from './icons'
+import { RunPickers } from './Pickers'
+import { StatusMark } from './Sidebar'
 
 const EMPTY: Item[] = []
 const NO_SKILLS: Skill[] = []
-
-const MODES: { value: PermissionMode; label: string; hint: string }[] = [
-  { value: 'acceptEdits', label: 'Edits allowed', hint: 'Edits files freely, asks before running commands' },
-  { value: 'default', label: 'Ask first', hint: 'Asks before edits and commands' },
-  { value: 'plan', label: 'Plan only', hint: 'Researches and proposes a plan; changes nothing' },
-  { value: 'bypassPermissions', label: 'Allow all', hint: 'Allows everything and never asks. Only for work you fully trust' }
-]
 
 const Prose = memo(function Prose({ text }: { text: string }) {
   return (
@@ -164,14 +160,25 @@ function Conversation({ thread }: { thread: Thread }): React.JSX.Element {
             <Prose text={stream} />
           </div>
         )}
-        {thread.run === 'working' && !stream && (
-          <div className="working-line">
-            <span className="spinner" />
-            {thread.activity || 'Working…'}
-          </div>
-        )}
+        {thread.run === 'working' && !stream && <WorkingLine thread={thread} />}
         {thread.pending && <PendingCard thread={thread} request={thread.pending} />}
       </div>
+    </div>
+  )
+}
+
+/** What the agent is doing right now, and for how long this turn has been running. */
+function WorkingLine({ thread }: { thread: Thread }): React.JSX.Element {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <div className="working-line">
+      <span className="spinner" />
+      <span className="working-text">{thread.activity || 'Working…'}</span>
+      {thread.turnStartedAt && <span className="working-time">{elapsed(now - thread.turnStartedAt)}</span>}
     </div>
   )
 }
@@ -377,61 +384,18 @@ function Queue({ thread, busy }: { thread: Thread; busy: boolean }): React.JSX.E
   )
 }
 
-/** How the agent runs in this thread: which model, how hard it thinks, what it may do without asking. */
-function Controls({ thread }: { thread: Thread }): React.JSX.Element {
-  const models = useStore((s) => s.models)
-  // Always the model and effort that really run, by name. Changing either applies to a running turn too.
-  const model = shownModel(models, thread.model, thread.activeModel)
-  const effort = shownEffort(models, thread.effort, thread.activeEffort)
+/** How full the session's context window is, at a glance; the numbers are in the tooltip and the side panel. */
+function ContextMeter({ thread }: { thread: Thread }): React.JSX.Element | null {
+  const context = thread.context
+  if (!context) return null
   return (
-    <div className="controls">
-      <select
-        className="select quiet"
-        value={model}
-        title={`Model for this thread${thread.activeModel ? ` (${thread.activeModel})` : ''}. A change applies right away, also while the agent is working.`}
-        onChange={(e) => void attempt(api.updateThread(thread.id, { model: e.target.value }))}
-      >
-        {!model && (
-          <option value="" hidden>
-            Model
-          </option>
-        )}
-        {modelChoices(models, model).map((model) => (
-          <option key={model.value} value={model.value} title={model.description}>
-            {model.label}
-          </option>
-        ))}
-      </select>
-      <select
-        className="select quiet"
-        value={effort}
-        title="How hard the model thinks before it answers. Higher is slower and costs more. A change applies right away, also while the agent is working."
-        onChange={(e) => void attempt(api.updateThread(thread.id, { effort: e.target.value as Effort }))}
-      >
-        {!effort && (
-          <option value="" hidden>
-            Effort
-          </option>
-        )}
-        {effortChoices(models, model, effort).map((effort) => (
-          <option key={effort.value} value={effort.value}>
-            {effort.label}
-          </option>
-        ))}
-      </select>
-      <select
-        className="select quiet"
-        value={thread.permissionMode}
-        title={MODES.find((m) => m.value === thread.permissionMode)?.hint}
-        onChange={(e) => void attempt(api.updateThread(thread.id, { permissionMode: e.target.value as PermissionMode }))}
-      >
-        {MODES.map((mode) => (
-          <option key={mode.value} value={mode.value} title={mode.hint}>
-            {mode.label}
-          </option>
-        ))}
-      </select>
-    </div>
+    <span
+      className={`context-meter usage-${usageLevel(context.percent)}`}
+      title={`Context: ${tokens(context.tokens)} of ${tokens(context.max)} tokens used (${context.percent}%). Type /compact to make room.`}
+    >
+      <Ring percent={context.percent} />
+      {context.percent}%
+    </span>
   )
 }
 
@@ -549,22 +513,30 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
             }
           }}
         />
-        {busy ? (
-          <>
-            <button className="btn primary" disabled={!text.trim()} title="Send it when this turn ends" onClick={send}>
-              Queue
+        <div className="composer-bar">
+          <RunPickers
+            live
+            model={thread.model}
+            effort={thread.effort}
+            mode={thread.permissionMode}
+            activeModel={thread.activeModel}
+            activeEffort={thread.activeEffort}
+            onModel={(model) => void attempt(api.updateThread(thread.id, { model }))}
+            onEffort={(effort) => void attempt(api.updateThread(thread.id, { effort }))}
+            onMode={(permissionMode) => void attempt(api.updateThread(thread.id, { permissionMode }))}
+          />
+          <span className="grow" />
+          <ContextMeter thread={thread} />
+          {busy && (
+            <button className="send stop" title="Stop the agent" onClick={() => void attempt(api.stop(thread.id))}>
+              <Icon name="stop" />
             </button>
-            <button className="btn danger" onClick={() => void attempt(api.stop(thread.id))}>
-              Stop
-            </button>
-          </>
-        ) : (
-          <button className="btn primary" disabled={!text.trim()} onClick={send}>
-            Send
+          )}
+          <button className="send" disabled={!text.trim()} title={busy ? 'Queue: sent when this turn ends (Enter)' : 'Send (Enter)'} onClick={send}>
+            <Icon name="send" />
           </button>
-        )}
+        </div>
       </div>
-      <Controls thread={thread} />
     </div>
   )
 }
@@ -599,62 +571,77 @@ function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): Reac
     else setTitle(thread.title)
   }
 
+  const first = thread.repos[0]
+  const projects = useStore((s) => s.projects)
   return (
     <header className="thread-head">
       <div className="thread-head-main">
-        <input
-          className="title-input"
-          value={title}
-          spellCheck={false}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={commitTitle}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur()
-          }}
-        />
+        <div className="title-line">
+          <StatusMark thread={thread} />
+          <input
+            className="title-input"
+            value={title}
+            spellCheck={false}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur()
+            }}
+          />
+        </div>
         <div className="thread-meta">
-          <span className={`pill pill-${bucket} ${thread.run === 'error' ? 'pill-error' : ''}`}>{statusLabel(thread)}</span>
-          {thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
-          <span title={thread.repos.map((r) => `${r.name}: ${r.cwd}`).join('\n')}>{repoLabel(thread)}</span>
-          <span className="mono" title={thread.cwd}>
-            {thread.repos[0]?.isolated
-              ? thread.repos[0].branch
-              : `${thread.repos[0]?.branch ?? 'no git'} · shared folder`}
-          </span>
-          {thread.costUsd > 0 && <span title="Estimated cost of this thread">${thread.costUsd.toFixed(2)}</span>}
+          <span className={`status-text status-${bucket} ${thread.run === 'error' ? 'status-error' : ''}`}>{statusLabel(thread)}</span>
+          {thread.ticket && (
+            <span className="meta-ticket" title={thread.ticketTitle}>
+              <span className="ticket-key">{thread.ticket}</span>
+              <Badges badges={thread.badges} />
+            </span>
+          )}
+          <span title={thread.repos.map((r) => `${r.name}: ${r.cwd}`).join('\n') || thread.cwd}>{placeLabel(thread, projects)}</span>
+          {first?.branch && (
+            <span className="mono meta-branch" title={thread.cwd}>
+              {first.branch}
+              {!first.isolated && ' · shared folder'}
+            </span>
+          )}
         </div>
       </div>
       <div className="thread-actions">
+        {!inSplit && park}
+        {!inSplit && done}
         <button
-          className={`btn icon ${terminal ? 'on' : ''}`}
+          className={`btn ghost icon ${terminal ? 'on' : ''}`}
           title={`Terminal in this thread's folder (Ctrl+\`)`}
           aria-pressed={terminal}
           onClick={() => useStore.getState().toggleTerminal(thread.id)}
         >
-          <span className="mono">&gt;_</span>
+          <Icon name="terminal" />
         </button>
         {inSplit ? (
-          <button className="btn icon" title="Close this pane (Ctrl+\)" onClick={() => useStore.getState().closePane(thread.id)}>
-            <SplitIcon close />
+          <button className="btn ghost icon" title="Close this pane (Ctrl+\)" onClick={() => useStore.getState().closePane(thread.id)}>
+            <Icon name="unsplit" />
           </button>
         ) : (
-          <button className="btn icon" title="Show another thread beside this one (Ctrl+\)" onClick={() => useStore.getState().toggleSplit()}>
-            <SplitIcon />
+          <button className="btn ghost icon" title="Show another thread beside this one (Ctrl+\)" onClick={() => useStore.getState().toggleSplit()}>
+            <Icon name="split" />
           </button>
         )}
-        {!inSplit && park}
-        {!inSplit && done}
+        <button
+          className={`btn ghost icon ${showContext ? 'on' : ''}`}
+          title={showContext ? 'Hide the side panel' : 'Show the side panel'}
+          aria-pressed={showContext}
+          onClick={() => useStore.getState().setShowContext(!showContext)}
+        >
+          <Icon name="panel" />
+        </button>
         <div className="menu-wrap" onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setMenu(false)}>
           <button className="btn ghost icon" title="More" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
-            ⋯
+            <Icon name="more" />
           </button>
           {menu && (
             <div className="menu" onClick={() => setMenu(false)}>
               {inSplit && park}
               {inSplit && done}
-              <button className="btn ghost" onClick={() => useStore.getState().setShowContext(!showContext)}>
-                {showContext ? 'Hide the side panel' : 'Show the side panel'}
-              </button>
               <button className="btn ghost danger-text" onClick={() => setDialog('delete')}>
                 Delete thread…
               </button>
@@ -663,16 +650,6 @@ function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): Reac
         </div>
       </div>
     </header>
-  )
-}
-
-function SplitIcon({ close }: { close?: boolean }): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-      <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="1.8" />
-      <path d="M8 2.7v10.6" />
-      {close && <path d="M10 6.4l2.4 3.2M12.4 6.4 10 9.6" />}
-    </svg>
   )
 }
 
