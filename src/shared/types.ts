@@ -15,7 +15,7 @@ export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermiss
 export type Effort = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export const EFFORTS: { value: Effort; label: string }[] = [
-  { value: '', label: 'Default effort' },
+  { value: '', label: 'Not chosen' },
   { value: 'low', label: 'Low effort' },
   { value: 'medium', label: 'Medium effort' },
   { value: 'high', label: 'High effort' },
@@ -87,6 +87,10 @@ export interface ModelOption {
   description?: string
   /** Effort levels this model accepts, when the account reports them. */
   efforts?: string[]
+  /** The full model id this entry runs, e.g. what the alias "opus" or the "default" entry stands for. */
+  resolved?: string
+  /** On the "default" entry: the effort Claude Code uses when you choose none. */
+  effort?: string
 }
 
 /** A skill or slash command the thread's agent can run, typed as "/name". */

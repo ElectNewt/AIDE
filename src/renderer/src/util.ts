@@ -92,11 +92,29 @@ export function modelChoices(models: ModelOption[], current: string): ModelOptio
   return list
 }
 
-/** The effort levels the chosen model accepts; all of them while the account has not said. */
+/** The effort levels the model accepts; all of them while the account has not said. */
 export function effortChoices(models: ModelOption[], model: string, current: Effort): typeof EFFORTS {
   const known = models.find((m) => m.value === (model || 'default'))?.efforts
-  if (!known?.length) return EFFORTS
-  return EFFORTS.filter((effort) => !effort.value || effort.value === current || known.includes(effort.value))
+  return EFFORTS.filter((effort) => effort.value && (!known?.length || effort.value === current || known.includes(effort.value)))
+}
+
+/**
+ * The model to show in a picker: your choice, or, with none made, the one
+ * that really runs (what the last turn used, else Claude Code's own default).
+ */
+export function shownModel(models: ModelOption[], chosen: string, active?: string): string {
+  if (chosen) return chosen
+  const id = active || models.find((m) => m.value === 'default')?.resolved
+  if (!id) return ''
+  const named = models.find((m) => m.value !== 'default' && (m.value === id || m.resolved === id))
+  return named ? named.value : id
+}
+
+/** The effort to show in a picker, by the same rule as shownModel. */
+export function shownEffort(models: ModelOption[], chosen: Effort, active?: string): Effort {
+  if (chosen) return chosen
+  const real = (value?: string): Effort | undefined => EFFORTS.find((e) => e.value && e.value === value)?.value
+  return real(active) ?? real(models.find((m) => m.value === 'default')?.effort) ?? ''
 }
 
 export function sortByRecent(threads: Thread[]): Thread[] {

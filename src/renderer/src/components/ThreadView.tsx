@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import type { Effort, Item, PendingRequest, PermissionMode, Skill, Thread } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
-import { bucketOf, duration, effortChoices, modelChoices, repoLabel, statusLabel } from '../util'
+import { bucketOf, duration, effortChoices, modelChoices, repoLabel, shownEffort, shownModel, statusLabel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
 import { DiffView } from './DiffView'
 
@@ -380,16 +380,23 @@ function Queue({ thread, busy }: { thread: Thread; busy: boolean }): React.JSX.E
 /** How the agent runs in this thread: which model, how hard it thinks, what it may do without asking. */
 function Controls({ thread }: { thread: Thread }): React.JSX.Element {
   const models = useStore((s) => s.models)
+  // Always the model and effort that really run, by name. Changing either applies to a running turn too.
+  const model = shownModel(models, thread.model, thread.activeModel)
+  const effort = shownEffort(models, thread.effort, thread.activeEffort)
   return (
     <div className="controls">
       <select
         className="select quiet"
-        value={thread.model}
-        title={thread.activeModel ? `Last turn ran on ${thread.activeModel}` : 'Model for this thread'}
+        value={model}
+        title={`Model for this thread${thread.activeModel ? ` (${thread.activeModel})` : ''}. A change applies right away, also while the agent is working.`}
         onChange={(e) => void attempt(api.updateThread(thread.id, { model: e.target.value }))}
       >
-        <option value="">Default model</option>
-        {modelChoices(models, thread.model).map((model) => (
+        {!model && (
+          <option value="" hidden>
+            Model
+          </option>
+        )}
+        {modelChoices(models, model).map((model) => (
           <option key={model.value} value={model.value} title={model.description}>
             {model.label}
           </option>
@@ -397,11 +404,16 @@ function Controls({ thread }: { thread: Thread }): React.JSX.Element {
       </select>
       <select
         className="select quiet"
-        value={thread.effort}
-        title={`How hard the model thinks before it answers. Higher is slower and costs more.${thread.activeEffort ? ` Last turn ran at ${thread.activeEffort}.` : ''}`}
+        value={effort}
+        title="How hard the model thinks before it answers. Higher is slower and costs more. A change applies right away, also while the agent is working."
         onChange={(e) => void attempt(api.updateThread(thread.id, { effort: e.target.value as Effort }))}
       >
-        {effortChoices(models, thread.model, thread.effort).map((effort) => (
+        {!effort && (
+          <option value="" hidden>
+            Effort
+          </option>
+        )}
+        {effortChoices(models, model, effort).map((effort) => (
           <option key={effort.value} value={effort.value}>
             {effort.label}
           </option>

@@ -11,7 +11,7 @@ import type {
   TicketPreview
 } from '../../../shared/types'
 import { api, attempt, isMac, useStore } from '../store'
-import { BUCKET_LABEL, bucketOf, effortChoices, modelChoices, sortByRecent, statusLabel, type Bucket } from '../util'
+import { BUCKET_LABEL, bucketOf, effortChoices, modelChoices, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges } from './icons'
 
 function Modal({
@@ -48,6 +48,11 @@ function EffortOptions({ model, current }: { model: string; current: Effort }): 
   const models = useStore((s) => s.models)
   return (
     <>
+      {!current && (
+        <option value="" hidden>
+          Effort
+        </option>
+      )}
       {effortChoices(models, model, current).map((effort) => (
         <option key={effort.value} value={effort.value}>
           {effort.label}
@@ -61,7 +66,11 @@ function ModelOptions({ current }: { current: string }): React.JSX.Element {
   const models = useStore((s) => s.models)
   return (
     <>
-      <option value="">Default model</option>
+      {!current && (
+        <option value="" hidden>
+          Model
+        </option>
+      )}
       {modelChoices(models, current).map((model) => (
         <option key={model.value} value={model.value}>
           {model.label}
@@ -88,6 +97,10 @@ export function NewThreadDialog(): React.JSX.Element {
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode)
   const [model, setModel] = useState(settings.defaultModel)
   const [effort, setEffort] = useState<Effort>(settings.defaultEffort)
+  const models = useStore((s) => s.models)
+  // Shown by name; while nothing is chosen the thread follows what Claude Code itself uses.
+  const modelShown = shownModel(models, model)
+  const effortShown = shownEffort(models, effort)
   const [ticket, setTicket] = useState('')
   const [preview, setPreview] = useState<TicketPreview | null>(null)
   const [fetching, setFetching] = useState(false)
@@ -253,14 +266,14 @@ export function NewThreadDialog(): React.JSX.Element {
         </label>
         <label className="field">
           <span>Model</span>
-          <select className="select" value={model} onChange={(e) => setModel(e.target.value)}>
-            <ModelOptions current={model} />
+          <select className="select" value={modelShown} onChange={(e) => setModel(e.target.value)}>
+            <ModelOptions current={modelShown} />
           </select>
         </label>
         <label className="field">
           <span>Effort</span>
-          <select className="select" value={effort} onChange={(e) => setEffort(e.target.value as Effort)}>
-            <EffortOptions model={model} current={effort} />
+          <select className="select" value={effortShown} onChange={(e) => setEffort(e.target.value as Effort)}>
+            <EffortOptions model={modelShown} current={effortShown} />
           </select>
         </label>
         <label className="field">
@@ -914,6 +927,9 @@ export function SettingsDialog(): React.JSX.Element {
   const [prefix, setPrefix] = useState(settings.branchPrefix)
   useEffect(() => setPrefix(settings.branchPrefix), [settings.branchPrefix])
   const [shell, setShell] = useState(settings.terminalShell)
+  const models = useStore((s) => s.models)
+  const modelShown = shownModel(models, settings.defaultModel)
+  const effortShown = shownEffort(models, settings.defaultEffort)
   useEffect(() => setShell(settings.terminalShell), [settings.terminalShell])
   return (
     <Modal title="Settings" wide>
@@ -943,20 +959,20 @@ export function SettingsDialog(): React.JSX.Element {
           <span>New threads use</span>
           <select
             className="select"
-            value={settings.defaultModel}
+            value={modelShown}
             onChange={(e) => void attempt(api.setSettings({ defaultModel: e.target.value }))}
           >
-            <ModelOptions current={settings.defaultModel} />
+            <ModelOptions current={modelShown} />
           </select>
         </label>
         <label className="field">
           <span>New threads think with</span>
           <select
             className="select"
-            value={settings.defaultEffort}
+            value={effortShown}
             onChange={(e) => void attempt(api.setSettings({ defaultEffort: e.target.value as Effort }))}
           >
-            <EffortOptions model={settings.defaultModel} current={settings.defaultEffort} />
+            <EffortOptions model={modelShown} current={effortShown} />
           </select>
         </label>
         <label className="field">

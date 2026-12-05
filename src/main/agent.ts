@@ -74,6 +74,7 @@ export class AgentManager {
   /** What each thread's agent can run as "/name", as last reported by Claude Code. */
   private skills = new Map<string, Skill[]>()
   private probes = new Map<string, Promise<Skill[]>>()
+  private reprobes = new Map<string, NodeJS.Timeout>()
   /** MCP sign-ins waiting in the browser, by thread. */
   private logins = new Map<string, AbortController>()
   private terminalOnly = new Set(TERMINAL_ONLY)
@@ -276,8 +277,70 @@ export class AgentManager {
   }
 
   /** Switches the model, also for a turn that is already running. */
-  setModel(threadId: string, model: string): void {
-    void this.runs.get(threadId)?.query?.setModel(model || undefined).catch(() => undefined)
+  setModel(thread: Thread): void {
+    this.applyLive(thread, (q) => q.setModel(thread.model || undefined))
+  }
+
+  /**
+   * Applies a changed setting to the running turn and reads back what is now
+   * in effect. Without a running turn, asks an idle session what it would use.
+   */
+  private applyLive(thread: Thread, change: (q: Query) => Promise<unknown>): void {
+    const q = this.runs.get(thread.id)?.query
+    if (!q) {
+      // Shortly, so several settings changed together are read once; and after a check
+      // that is already under way, because that one was started with the old choices.
+      clearTimeout(this.reprobes.get(thread.id))
+      this.reprobes.set(
+        thread.id,
+        setTimeout(() => {
+          this.reprobes.delete(thread.id)
+          const pending = this.probes.get(thread.id)
+          void (pending ? pending.then(() => this.refreshSession(thread)) : this.refreshSession(thread))
+        }, 50)
+      )
+      return
+    }
+    void change(q)
+      .then(() => this.readApplied(thread, q))
+      .catch(() => undefined)
+  }
+
+  /** What Claude Code really runs: the model and effort after its defaults and the account's limits. */
+  private async readApplied(thread: Thread | undefined, q: Query): Promise<void> {
+    // Not part of the SDK's published types yet, so treat it as optional.
+    const probe = q as Query & { getSettings?: () => Promise<{ applied?: { model?: string | null; effort?: string | null } }> }
+    const applied = (await probe.getSettings?.().catch(() => undefined))?.applied
+    if (!applied) return
+    if (thread) {
+      if (applied.model) thread.activeModel = applied.model
+      thread.activeEffort = applied.effort ?? undefined
+      this.host.touch(thread)
+    }
+    // With nothing chosen, this is what "the default" stands for; the pickers show it by name.
+    if (thread?.model || thread?.effort) return
+    const state = this.host.store.state
+    const entry = state.models.find((m) => m.value === 'default')
+    if (!entry) return
+    const resolved = applied.model ?? entry.resolved
+    const effort = applied.effort ?? entry.effort
+    if (resolved === entry.resolved && effort === entry.effort) return
+    entry.resolved = resolved
+    entry.effort = effort
+    this.host.store.save()
+    this.host.emit({ type: 'models', models: state.models })
+  }
+
+  /** At start: learns the account's models and what Claude Code uses when nothing is chosen. Costs nothing. */
+  async probeDefaults(): Promise<void> {
+    await this.idle(
+      { cwd: os.homedir(), env: { ...process.env }, settingSources: ['user'], pathToClaudeCodeExecutable: this.host.claudePath() },
+      30_000,
+      async (q) => {
+        await this.refreshModels(q)
+        await this.readApplied(undefined, q)
+      }
+    )
   }
 
   /** Applies the thread's permission mode to a turn that is already running. */
@@ -292,11 +355,8 @@ export class AgentManager {
   }
 
   /** Changes how hard the model thinks, also for a turn that is already running. */
-  setEffort(threadId: string, effort: Effort): void {
-    void this.runs
-      .get(threadId)
-      ?.query?.applyFlagSettings({ effortLevel: effort || null })
-      .catch(() => undefined)
+  setEffort(thread: Thread): void {
+    this.applyLive(thread, (q) => q.applyFlagSettings({ effortLevel: thread.effort || null }))
   }
 
   /* ---------- skills and MCP servers ---------- */
@@ -336,7 +396,9 @@ export class AgentManager {
     const [servers, commands] = await Promise.all([q.mcpServerStatus(), q.supportedCommands()])
     thread.mcp = servers.map(({ name, status, source, error }) => ({ name, status, source, error }))
     this.host.touch(thread)
-    void this.refreshModels(q)
+    // Awaited: an idle session is closed as soon as this returns.
+    await this.refreshModels(q)
+    await this.readApplied(thread, q).catch(() => undefined)
     return this.setSkills(thread.id, commands)
   }
 
@@ -363,7 +425,12 @@ export class AgentManager {
    * Starts Claude Code for this thread without giving it a turn, so it can be
    * asked things or left waiting for a browser sign-in. Costs nothing.
    */
-  private async withIdleSession<T>(thread: Thread, timeoutMs: number, work: (q: Query) => Promise<T>): Promise<T> {
+  private withIdleSession<T>(thread: Thread, timeoutMs: number, work: (q: Query) => Promise<T>): Promise<T> {
+    // With the thread's own choices, so what it reports is what the thread would run.
+    return this.idle({ ...this.options(thread), model: thread.model || undefined, effort: thread.effort || undefined }, timeoutMs, work)
+  }
+
+  private async idle<T>(options: Options, timeoutMs: number, work: (q: Query) => Promise<T>): Promise<T> {
     const { query } = await loadSdk()
     const abort = new AbortController()
     let release!: () => void
@@ -371,7 +438,7 @@ export class AgentManager {
     async function* idle(): AsyncGenerator<SDKUserMessage> {
       await hold
     }
-    const q = query({ prompt: idle(), options: { ...this.options(thread), abortController: abort, persistSession: false } })
+    const q = query({ prompt: idle(), options: { ...options, abortController: abort, persistSession: false } })
     void (async () => {
       try {
         for await (const _ of q) void _
@@ -543,17 +610,8 @@ export class AgentManager {
         for (const name of message.terminal_slash_commands ?? []) this.terminalOnly.add(name)
         this.host.touch(thread)
         if (run.query) {
+          // Also reads what Claude Code really applies, after model support and organisation limits.
           void this.readSession(thread, run.query).catch(() => undefined)
-          // What Claude Code really applies, after model support and organisation limits.
-          // Not part of the SDK's published types yet, so treat it as optional.
-          const probe = run.query as Query & { getSettings?: () => Promise<{ applied?: { effort?: string | null } }> }
-          void probe
-            .getSettings?.()
-            .then((settings) => {
-              thread.activeEffort = settings.applied?.effort ?? undefined
-              this.host.touch(thread)
-            })
-            .catch(() => undefined)
         }
         break
       }
@@ -672,17 +730,20 @@ export class AgentManager {
   /** Learns which models this account can use, from the running session, about once a day. */
   private async refreshModels(q: Query): Promise<void> {
     const state = this.host.store.state
-    const complete = state.models.length > 0 && state.models.every((m) => m.efforts)
+    const complete = state.models.length > 0 && state.models.every((m) => m.efforts && m.resolved !== undefined)
     if (complete && Date.now() - this.modelsAt < 24 * 3600 * 1000) return
     this.modelsAt = Date.now()
     try {
       const models = await q.supportedModels()
       if (!models?.length) return
+      const defaultEffort = state.models.find((m) => m.value === 'default')?.effort
       state.models = models.map((m) => ({
         value: m.value,
         label: m.displayName,
         description: m.description,
-        efforts: m.supportedEffortLevels ?? []
+        efforts: m.supportedEffortLevels ?? [],
+        resolved: m.resolvedModel ?? '',
+        effort: m.value === 'default' ? defaultEffort : undefined
       }))
       this.host.store.save()
       this.host.emit({ type: 'models', models: state.models })

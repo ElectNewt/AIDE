@@ -291,11 +291,11 @@ const api: Api = {
     }
     if (typeof patch.model === 'string' && patch.model !== thread.model) {
       thread.model = patch.model.slice(0, 100)
-      agents.setModel(threadId, thread.model)
+      agents.setModel(thread)
     }
     if (typeof patch.effort === 'string' && patch.effort !== thread.effort && isEffort(patch.effort)) {
       thread.effort = patch.effort
-      agents.setEffort(threadId, thread.effort)
+      agents.setEffort(thread)
     }
     if (typeof patch.ticket === 'string') {
       const ticket = patch.ticket.trim().toUpperCase().slice(0, 40)
@@ -655,6 +655,8 @@ void app.whenReady().then(() => {
   })
 
   terminals = new Terminals(emit, () => store.state.settings.terminalShell)
+  // So the model and effort pickers can name what "nothing chosen" really runs.
+  void agents.probeDefaults().catch(() => undefined)
 
   ipcMain.handle('aide:call', async (_event, method: string, ...args: unknown[]) => {
     if (!Object.hasOwn(api, method)) throw new Error(`Unknown method: ${method}`)
