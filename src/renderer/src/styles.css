@@ -2077,3 +2077,24 @@ textarea:focus {
   background: var(--raised);
   border-color: var(--border);
 }
+
+/* ---------- folded panel sections ---------- */
+
+.attention-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--needs);
+  vertical-align: middle;
+}
+.panel-section h4:last-child {
+  margin-bottom: 0;
+}
+.mcp:empty {
+  display: none;
+}
+.panel-section h4:has(+ .mcp:empty) {
+  margin-bottom: 0;
+}

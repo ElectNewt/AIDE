@@ -381,16 +381,28 @@ const MCP_LABEL: Record<string, string> = {
  * your own configuration. Servers that need attention are always shown; the
  * healthy ones fold away.
  */
+/** Remembers whether a section of the side panel is unfolded, across threads and restarts. */
+function useFold(name: string): [boolean, () => void] {
+  const key = `aide.fold.${name}`
+  const [open, setOpen] = useState(() => localStorage.getItem(key) === '1')
+  const toggle = (): void =>
+    setOpen((was) => {
+      localStorage.setItem(key, was ? '0' : '1')
+      return !was
+    })
+  return [open, toggle]
+}
+
 function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
-  const [open, setOpen] = useState(false)
+  const [open, toggle] = useFold('mcp')
   const [signingIn, setSigningIn] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   if (!thread.mcp.length) return null
   const connected = thread.mcp.filter((s) => s.status === 'connected').length
   const needsCare = (status: string): boolean => status === 'failed' || status === 'needs-auth'
-  const shown = thread.mcp
-    .filter((server) => open || needsCare(server.status))
-    .sort((a, b) => Number(a.status === 'connected') - Number(b.status === 'connected'))
+  const troubled = thread.mcp.filter((server) => needsCare(server.status)).length
+  // Folded away until you want it; a server the agent needs asks for its sign-in in the conversation.
+  const shown = open ? [...thread.mcp].sort((a, b) => Number(a.status === 'connected') - Number(b.status === 'connected')) : []
 
   const signIn = async (server: string): Promise<void> => {
     setSigningIn(server)
@@ -406,16 +418,21 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
   return (
     <section className="panel-section">
       <h4>
-        <span className="clickable" onClick={() => setOpen((v) => !v)}>
+        <span className="clickable" onClick={toggle}>
           MCP servers
           <span className="count">
             {connected}/{thread.mcp.length}
           </span>
+          {!open && troubled > 0 && (
+            <span className="attention-dot" title={`${troubled} ${troubled === 1 ? 'server needs' : 'servers need'} a sign-in or failed to connect`} />
+          )}
           <span className="chev">{open ? '▾' : '▸'}</span>
         </span>
-        <button className="link" disabled={refreshing} onClick={() => void refresh()}>
-          {refreshing ? 'Checking…' : 'Refresh'}
-        </button>
+        {open && (
+          <button className="link" disabled={refreshing} onClick={() => void refresh()}>
+            {refreshing ? 'Checking…' : 'Refresh'}
+          </button>
+        )}
       </h4>
       <ul className="mcp">
         {shown.map((server) => (
@@ -457,7 +474,7 @@ const NO_SKILLS: Skill[] = []
 /** Your own skills, the project's and your plugins': click one to start a message with it. */
 function Skills({ thread }: { thread: Thread }): React.JSX.Element | null {
   const all = useStore((s) => s.skills[thread.id]) ?? NO_SKILLS
-  const [open, setOpen] = useState(false)
+  const [open, toggle] = useFold('skills')
   const mine = useMemo(() => all.filter((skill) => !skill.builtin), [all])
   if (!mine.length) return null
   const use = (skill: Skill): void => {
@@ -467,12 +484,11 @@ function Skills({ thread }: { thread: Thread }): React.JSX.Element | null {
   }
   return (
     <section className="panel-section">
-      <h4 className="clickable" onClick={() => setOpen((v) => !v)}>
+      <h4 className="clickable" onClick={toggle}>
         Skills
         <span className="count">{mine.length}</span>
         <span className="chev end">{open ? '▾' : '▸'}</span>
       </h4>
-      {!open && <p className="muted small">Type / in the message box to run one.</p>}
       {open && (
         <ul className="skills">
           {mine.map((skill) => (
