@@ -11,8 +11,9 @@ import type {
   Thread
 } from '../../../shared/types'
 import { api, attempt, isMac, useStore } from '../store'
-import { BUCKET_LABEL, bucketOf, effortChoices, fullTitle, modelChoices, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
+import { BUCKET_LABEL, bucketOf, effortChoices, fullTitle, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges } from './icons'
+import { ModelOptions } from './Pickers'
 
 function Modal({
   title,
@@ -62,23 +63,6 @@ function EffortOptions({ model, current }: { model: string; current: Effort }): 
   )
 }
 
-function ModelOptions({ current }: { current: string }): React.JSX.Element {
-  const models = useStore((s) => s.models)
-  return (
-    <>
-      {!current && (
-        <option value="" hidden>
-          Model
-        </option>
-      )}
-      {modelChoices(models, current).map((model) => (
-        <option key={model.value} value={model.value}>
-          {model.label}
-        </option>
-      ))}
-    </>
-  )
-}
 
 const SWITCH_ORDER: Bucket[] = ['needs', 'working', 'open', 'parked', 'done']
 

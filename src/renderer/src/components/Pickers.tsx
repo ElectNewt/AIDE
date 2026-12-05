@@ -1,6 +1,6 @@
 import type { Effort, PermissionMode } from '../../../shared/types'
 import { useStore } from '../store'
-import { effortChoices, modelChoices, shownEffort, shownModel } from '../util'
+import { effortChoices, isFixedVersion, modelChoices, shownEffort, shownModel } from '../util'
 
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'acceptEdits', label: 'Edits allowed', hint: 'Edits files freely, asks before running commands' },
@@ -8,6 +8,33 @@ export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'plan', label: 'Plan only', hint: 'Researches and proposes a plan; changes nothing' },
   { value: 'bypassPermissions', label: 'Allow all', hint: 'Allows everything and never asks. Only for work you fully trust' }
 ]
+
+/**
+ * The models to choose from, as Claude Code lists them for this account: first
+ * the names that always run their newest version, then the fixed earlier
+ * versions in a group of their own.
+ */
+export function ModelOptions({ current, placeholder = true }: { current: string; placeholder?: boolean }): React.JSX.Element {
+  const models = useStore((s) => s.models)
+  const choices = modelChoices(models, current)
+  const earlier = choices.filter(isFixedVersion)
+  const option = (model: (typeof choices)[number]): React.JSX.Element => (
+    <option key={model.value} value={model.value} title={model.description}>
+      {model.label}
+    </option>
+  )
+  return (
+    <>
+      {!current && placeholder && (
+        <option value="" hidden>
+          Model
+        </option>
+      )}
+      {choices.filter((model) => !isFixedVersion(model)).map(option)}
+      {earlier.length > 0 && <optgroup label="Earlier versions">{earlier.map(option)}</optgroup>}
+    </>
+  )
+}
 
 /**
  * How the agent runs: which model, how hard it thinks, what it may do without
@@ -48,16 +75,7 @@ export function RunPickers({
         title={`Model${activeModel ? ` (${activeModel})` : ''}.${applies}`}
         onChange={(e) => onModel(e.target.value)}
       >
-        {!shown && (
-          <option value="" hidden>
-            Model
-          </option>
-        )}
-        {modelChoices(models, shown).map((option) => (
-          <option key={option.value} value={option.value} title={option.description}>
-            {option.label}
-          </option>
-        ))}
+        <ModelOptions current={shown} />
       </select>
       <select
         className="select quiet"

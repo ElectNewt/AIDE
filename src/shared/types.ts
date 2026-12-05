@@ -196,9 +196,13 @@ export interface UsageLimit {
   resetsAt?: number
 }
 
-/** What the Claude account has used of its plan. Absent for API-key and cloud-provider accounts. */
+/** What the Claude account has used of its plan, and what pays for the turns when the plan does not. */
 export interface AccountUsage {
   plan?: string
+  /** Set when turns are billed by the token to an API key: where Claude Code takes that key from. */
+  apiKey?: string
+  /** Set when requests go to a cloud provider or a gateway instead of Anthropic's own service. */
+  provider?: string
   limits: UsageLimit[]
   /** Set when Claude reports a limit as nearly or fully used. */
   status?: 'allowed' | 'allowed_warning' | 'rejected'
@@ -680,15 +684,6 @@ export function resolveConfig(projects: Project[], settings: Settings, id: strin
     if (config.instructions?.trim()) out.instructions.push({ from: project.name, text: config.instructions.trim() })
   }
   return out
-}
-
-/** Weinberg's estimate of the share of a day lost to switching, by number of parallel projects. */
-export function weinbergLoss(openThreads: number): number {
-  if (openThreads <= 1) return 0
-  if (openThreads === 2) return 20
-  if (openThreads === 3) return 40
-  if (openThreads === 4) return 60
-  return 75
 }
 
 export interface PrRef {

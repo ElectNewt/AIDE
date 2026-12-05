@@ -449,7 +449,6 @@ textarea:focus {
   color: var(--needs);
 }
 .load-heavy .load-count,
-.load-heavy .load-note,
 .load-text-heavy {
   color: var(--heavy);
 }
@@ -460,9 +459,6 @@ textarea:focus {
 .load-note {
   font-size: 12px;
   color: var(--muted);
-}
-.load-over .load-note {
-  color: var(--danger);
 }
 
 .side-actions {
@@ -2986,6 +2982,50 @@ button.ticket-row:hover {
 }
 .repo-empty {
   margin: 2px 0 0;
+}
+.repo-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.repo-fold .chev {
+  flex: none;
+  width: 9px;
+}
+.repo-head .state-icon {
+  flex: none;
+}
+.files-more {
+  margin: 2px 0 0 6px;
+}
+.h4-note .add,
+.h4-note .del {
+  font-weight: 500;
+}
+.note-part {
+  display: block;
+  margin-top: 12px;
+}
+.sub-head {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.panel-section h4 .ticket-key {
+  font-weight: 500;
+}
+.h4-note.metered {
+  color: var(--needs);
+  font-weight: 600;
 }
 .repo-empty:empty {
   display: none;

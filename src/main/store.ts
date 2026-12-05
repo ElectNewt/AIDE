@@ -10,7 +10,8 @@ const DEFAULT_SETTINGS: Settings = {
   notifications: true,
   editorCommand: 'code',
   defaultPermissionMode: 'bypassPermissions',
-  defaultModel: '',
+  // The family name, not a version: Claude Code runs the newest Opus under it, so a new model needs no new AIDE.
+  defaultModel: 'opus',
   defaultEffort: '',
   terminalShell: '',
   branchPrefix: 'aide/',

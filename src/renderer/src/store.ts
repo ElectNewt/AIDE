@@ -173,7 +173,7 @@ export const useStore = create<UiState>((set, get) => ({
     notifications: true,
     editorCommand: 'code',
     defaultPermissionMode: 'bypassPermissions',
-    defaultModel: '',
+    defaultModel: 'opus',
     defaultEffort: '',
     terminalShell: '',
     branchPrefix: 'aide/',

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Project, Thread, UsageLimit } from '../../../shared/types'
-import { projectSubtree, weinbergLoss } from '../../../shared/types'
+import { projectSubtree } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, isMac, useStore } from '../store'
-import { ago, BUCKET_LABEL, bucketOf, loadLevel, overlapsFor, placeLabel, repoNames, resetsIn, sortByRecent, usageLevel, type Bucket } from '../util'
+import { ago, BUCKET_LABEL, bucketOf, loadLevel, loadNote, overlapsFor, placeLabel, repoNames, resetsIn, sortByRecent, usageLevel, type Bucket } from '../util'
 import { Badges, Icon, StateIcon } from './icons'
 
 const MOD = isMac ? '⌘' : 'Ctrl+'
@@ -43,18 +43,15 @@ function Foot({ now }: { now: number }): React.JSX.Element {
   const threads = useStore((s) => s.threads)
   const usage = useStore((s) => s.usage)
   const open = Object.values(threads).filter((t) => t.state === 'open').length
-  const loss = weinbergLoss(open)
+  const note = loadNote(Object.values(threads))
   return (
     <div className="side-foot">
-      <div
-        className={`load-line load-${loadLevel(open)}`}
-        title="Gerald Weinberg's estimate of the time lost to context switching, by number of things in progress."
-      >
+      <div className={`load-line load-${loadLevel(open)}`} title="The threads you have open, and what they are doing right now.">
         <span className="load-dot" />
         <span className="load-count">
           {open} open {open === 1 ? 'thread' : 'threads'}
         </span>
-        {open > 1 && <span className="load-note">~{loss}% lost to switching</span>}
+        {note && <span className="load-note">{note}</span>}
       </div>
       {usage && usage.limits.length > 0 && (
         <button className="usage-box" title="Your Claude plan. Click to read it again." onClick={() => void api.refreshUsage().catch(() => undefined)}>

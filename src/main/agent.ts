@@ -135,6 +135,8 @@ export class AgentManager {
   private terminalOnly = new Set(TERMINAL_ONLY)
   private usageAt = 0
   private usageProbe: Promise<void> | undefined
+  /** What pays for the turns when it is not the plan. */
+  private account: { apiKey?: string; provider?: string } = {}
 
   constructor(private host: Host) {}
 
@@ -530,8 +532,29 @@ export class AgentManager {
     }
   }
 
+  /**
+   * How Claude Code is signed in: with your plan, or with an API key or a
+   * cloud provider that bills by the token. AIDE adds no credential of its
+   * own; this only reports what Claude Code itself uses.
+   */
+  private noteAccount(seen: { apiKey?: string; provider?: string }): void {
+    // 'none' and 'oauth' are the plan's own sign-in; anything else names where an API key comes from.
+    const apiKey = seen.apiKey && seen.apiKey !== 'none' && seen.apiKey !== 'oauth' ? seen.apiKey : undefined
+    const provider = 'provider' in seen ? (seen.provider && seen.provider !== 'firstParty' ? seen.provider : undefined) : this.account.provider
+    if (apiKey === this.account.apiKey && provider === this.account.provider) return
+    this.account = { apiKey, provider }
+    const state = this.host.store.state
+    const usage: AccountUsage = { ...(state.usage ?? { limits: [], at: Date.now() }), apiKey, provider }
+    state.usage = usage
+    this.host.emit({ type: 'usage', usage })
+  }
+
   /** What the account has used of its plan: the 5-hour window, the week, and per-model weeks. */
   private async readUsage(q: Query): Promise<void> {
+    await q.accountInfo().then(
+      (info) => this.noteAccount({ apiKey: info.apiKeySource, provider: info.apiProvider }),
+      () => undefined
+    )
     const ask = (q as UsageQuery).usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET
     if (!ask) return
     this.usageAt = Date.now()
@@ -552,6 +575,7 @@ export class AgentManager {
     }
     const usage: AccountUsage = {
       plan: report.subscription_type ?? undefined,
+      ...this.account,
       limits,
       // A warning from the stream stays until the window it was about has started again.
       status: state.usage?.status && limits.some((l) => l.percent >= 80) ? state.usage.status : undefined,
@@ -936,6 +960,8 @@ export class AgentManager {
         if (message.subtype !== 'init') break
         thread.sessionId = message.session_id
         thread.activeModel = message.model
+        // Every turn says what it is billed to; a key that appears in the environment shows at once.
+        this.noteAccount({ apiKey: message.apiKeySource })
 
         thread.mcp = message.mcp_servers.map(({ name, status, source }) => ({ name, status, source }))
         for (const name of message.terminal_slash_commands ?? []) this.terminalOnly.add(name)

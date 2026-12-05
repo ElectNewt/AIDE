@@ -1,8 +1,7 @@
 import { useMemo } from 'react'
 import type { Thread } from '../../../shared/types'
-import { weinbergLoss } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, BUCKET_LABEL, bucketOf, fullTitle, loadLevel, overlapsFor, placeLabel, sortByRecent, statusLabel, type Bucket } from '../util'
+import { ago, BUCKET_LABEL, bucketOf, fullTitle, loadLevel, loadNote, overlapsFor, placeLabel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges } from './icons'
 import { useNow } from './Sidebar'
 
@@ -138,7 +137,7 @@ export function Overview(): React.JSX.Element {
           <span className={`load-text load-text-${loadLevel(open)}`}>
             {open} open {open === 1 ? 'thread' : 'threads'}
           </span>
-          {open > 1 && ` · about ${weinbergLoss(open)}% of your day goes to switching`}
+          {loadNote(threads) && ` · ${loadNote(threads)}`}
           {doneToday > 0 && ` · ${doneToday} finished today`}
         </p>
       </header>

@@ -16,6 +16,16 @@ const STATUS_MARK: Record<FileChange['status'], string> = {
 
 const NO_GROUPS: LinkGroup[] = []
 
+const PROVIDER: Record<string, string> = {
+  bedrock: 'Amazon Bedrock',
+  mantle: 'Amazon Bedrock',
+  anthropicAws: 'Claude Platform on AWS',
+  vertex: 'Google Vertex AI',
+  anthropicGoogleCloud: 'Claude on Google Cloud',
+  foundry: 'Microsoft Foundry',
+  gateway: 'Gateway'
+}
+
 /** Remembers whether a section of the side panel is unfolded, across threads and restarts. */
 function useFold(name: string, initially = false): [boolean, () => void] {
   const key = `aide.fold.${name}`
@@ -29,6 +39,53 @@ function useFold(name: string, initially = false): [boolean, () => void] {
       return !was
     })
   return [open, toggle]
+}
+
+/** A section's heading. Click it to fold the section away; what is passed as `after` stays at the right. */
+function Head({
+  open,
+  toggle,
+  children,
+  after
+}: {
+  open: boolean
+  toggle: () => void
+  children: React.ReactNode
+  after?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <h4>
+      <span className="clickable" role="button" aria-expanded={open} title={open ? 'Fold away' : 'Show'} onClick={toggle}>
+        {children}
+        <span className="chev">{open ? '▾' : '▸'}</span>
+      </span>
+      {after}
+    </h4>
+  )
+}
+
+// Not under "aide.fold.", where the sections keep theirs.
+const FOLDED_REPOS = 'aide.folded.repos'
+const foldedRepos = (): string[] => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FOLDED_REPOS) ?? '[]') as unknown
+    return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** Whether you folded one repository of one thread down to its name; remembered across restarts. */
+function useRepoFold(id: string): [boolean, () => void] {
+  const [, redraw] = useState(0)
+  const folded = foldedRepos().includes(id)
+  const toggle = (): void => {
+    const rest = foldedRepos().filter((other) => other !== id)
+    // The newest few hundred are plenty; threads that are long gone drop off the front.
+    localStorage.setItem(FOLDED_REPOS, JSON.stringify((folded ? rest : [...rest, id]).slice(-400)))
+    redraw((n) => n + 1)
+  }
+  return [folded, toggle]
 }
 
 /* ---------- feature: the ticket this thread works on ---------- */
@@ -56,6 +113,7 @@ function TicketRow({ item, small }: { item: LinkItem; small?: boolean }): React.
 function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup[]; loaded: boolean }): React.JSX.Element | null {
   const tickets = useStore((s) => s.settings.jira.enabled)
   const [editing, setEditing] = useState<string | null>(null)
+  const [open, toggle] = useFold('feature', true)
   if (!tickets && !thread.ticket) return null
 
   const group = groups.find((g) => g.integration === 'jira')
@@ -70,53 +128,65 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
 
   return (
     <section className="panel-section">
-      <h4>
+      <Head
+        open={open}
+        toggle={toggle}
+        after={
+          open &&
+          tickets &&
+          editing === null && (
+            <button className="link" onClick={() => setEditing(thread.ticket)}>
+              {thread.ticket ? 'Change' : 'Link a ticket'}
+            </button>
+          )
+        }
+      >
         Feature
-        {tickets && editing === null && (
-          <button className="link" onClick={() => setEditing(thread.ticket)}>
-            {thread.ticket ? 'Change' : 'Link a ticket'}
-          </button>
-        )}
-      </h4>
-      {editing !== null && (
-        <input
-          className="input"
-          autoFocus
-          value={editing}
-          placeholder="Ticket key, e.g. SHOP-482. Empty to unlink"
-          spellCheck={false}
-          onChange={(e) => setEditing(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur()
-            if (e.key === 'Escape') {
-              e.stopPropagation()
-              setEditing(null)
-            }
-          }}
-        />
+        {!open && thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
+      </Head>
+      {open && (
+        <>
+          {editing !== null && (
+            <input
+              className="input"
+              autoFocus
+              value={editing}
+              placeholder="Ticket key, e.g. SHOP-482. Empty to unlink"
+              spellCheck={false}
+              onChange={(e) => setEditing(e.target.value)}
+              onBlur={save}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur()
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setEditing(null)
+                }
+              }}
+            />
+          )}
+          {ticket ? (
+            <TicketRow item={ticket} />
+          ) : thread.ticket ? (
+            <div className="ticket-row plain">
+              <span className="ticket-line">
+                <span className="ticket-key">{thread.ticket}</span>
+              </span>
+              {thread.ticketTitle && <span className="ticket-title">{thread.ticketTitle}</span>}
+              {tickets && !loaded && <span className="link-meta">Reading the ticket…</span>}
+            </div>
+          ) : (
+            editing === null && (
+              <p className="muted small">
+                No ticket. One links itself when its key is in your first message or in the branch name.
+              </p>
+            )
+          )}
+          {others.map((item) => (
+            <TicketRow key={item.id} item={item} small />
+          ))}
+          {group?.error && <p className="link-error">{group.error}</p>}
+        </>
       )}
-      {ticket ? (
-        <TicketRow item={ticket} />
-      ) : thread.ticket ? (
-        <div className="ticket-row plain">
-          <span className="ticket-line">
-            <span className="ticket-key">{thread.ticket}</span>
-          </span>
-          {thread.ticketTitle && <span className="ticket-title">{thread.ticketTitle}</span>}
-          {tickets && !loaded && <span className="link-meta">Reading the ticket…</span>}
-        </div>
-      ) : (
-        editing === null && (
-          <p className="muted small">
-            No ticket. One links itself when its key is in your first message or in the branch name.
-          </p>
-        )
-      )}
-      {others.map((item) => (
-        <TicketRow key={item.id} item={item} small />
-      ))}
-      {group?.error && <p className="link-error">{group.error}</p>}
     </section>
   )
 }
@@ -148,11 +218,18 @@ function PrRow({ item, onDetach }: { item: LinkItem; onDetach?: () => void }): R
   )
 }
 
+/** A list longer than this shows its first files and a line to show the rest. */
+const MANY_FILES = 12
+
 function FileList({ changes }: { changes: FileChange[] }): React.JSX.Element {
   const openFile = useStore((s) => s.openFile)
+  const [all, setAll] = useState(false)
+  // Not worth hiding two files behind a click.
+  const long = changes.length > MANY_FILES + 2
+  const shown = long && !all ? changes.slice(0, MANY_FILES) : changes
   return (
     <ul className="files">
-      {changes.map((change) => (
+      {shown.map((change) => (
         <li key={change.repoId + change.path}>
           <button
             className={`file ${openFile?.repoId === change.repoId && openFile.path === change.path ? 'on' : ''}`}
@@ -166,6 +243,13 @@ function FileList({ changes }: { changes: FileChange[] }): React.JSX.Element {
           </button>
         </li>
       ))}
+      {long && (
+        <li>
+          <button className="link small files-more" onClick={() => setAll((v) => !v)}>
+            {all ? 'Show fewer' : `Show ${changes.length - shown.length} more`}
+          </button>
+        </li>
+      )}
     </ul>
   )
 }
@@ -183,13 +267,24 @@ function RepoBlock({
 }): React.JSX.Element {
   const added = (changes ?? []).reduce((sum, change) => sum + (change.added ?? 0), 0)
   const removed = (changes ?? []).reduce((sum, change) => sum + (change.removed ?? 0), 0)
+  const [folded, toggle] = useRepoFold(`${thread.id}:${repo.repoId}`)
   return (
-    <div className="repo-block">
+    <div className={`repo-block ${folded ? 'folded' : ''}`}>
       <div className="repo-head">
-        <Icon name="folder" />
-        <span className="repo-name" title={repo.cwd}>
-          {repo.name}
-        </span>
+        <button
+          className="repo-fold"
+          aria-expanded={!folded}
+          title={folded ? `Show the branch, pull request and files of ${repo.name}` : `Fold ${repo.name} away`}
+          onClick={toggle}
+        >
+          <span className="chev">{folded ? '▸' : '▾'}</span>
+          <span className="repo-name">{repo.name}</span>
+        </button>
+        {folded &&
+          prs.map(
+            (item) =>
+              item.kind && item.state && <StateIcon key={item.id} kind={item.kind} state={item.state} title={`${item.label} · ${item.status ?? item.state}`} />
+          )}
         {changes && changes.length > 0 && (
           <span className="repo-stat">
             {changes.length} {changes.length === 1 ? 'file' : 'files'}
@@ -206,19 +301,23 @@ function RepoBlock({
           </button>
         </span>
       </div>
-      <div className="repo-branch" title={repo.isolated ? `Own worktree: ${repo.cwd}` : `Works in the project folder itself: ${repo.cwd}`}>
-        <Icon name="branch" size={13} />
-        <span className="mono">{repo.branch ?? 'no git'}</span>
-        {!repo.isolated && repo.branch && <span className="muted">shared folder</span>}
-      </div>
-      {prs.map((item) => (
-        <PrRow
-          key={item.id}
-          item={item}
-          onDetach={item.removable ? () => void attempt(api.linkPr(thread.id, item.url, false)) : undefined}
-        />
-      ))}
-      {changes && changes.length > 0 ? <FileList changes={changes} /> : <p className="muted small repo-empty">{changes ? 'No changes yet.' : ''}</p>}
+      {!folded && (
+        <>
+          <div className="repo-branch" title={repo.isolated ? `Own worktree: ${repo.cwd}` : `Works in the project folder itself: ${repo.cwd}`}>
+            <Icon name="branch" size={13} />
+            <span className="mono">{repo.branch ?? 'no git'}</span>
+            {!repo.isolated && repo.branch && <span className="muted">shared folder</span>}
+          </div>
+          {prs.map((item) => (
+            <PrRow
+              key={item.id}
+              item={item}
+              onDetach={item.removable ? () => void attempt(api.linkPr(thread.id, item.url, false)) : undefined}
+            />
+          ))}
+          {changes && changes.length > 0 ? <FileList changes={changes} /> : <p className="muted small repo-empty">{changes ? 'No changes yet.' : ''}</p>}
+        </>
+      )}
     </div>
   )
 }
@@ -230,6 +329,7 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
   const repos = useStore((s) => s.repos)
   const [changes, setChanges] = useState<FileChange[] | null>(null)
   const [attaching, setAttaching] = useState<string | null>(null)
+  const [open, toggle] = useFold('repos', true)
   const filesKey = thread.files.map((f) => f.repoId + f.path).join('|')
   // While the agent works, or with a terminal open where you change files yourself, look again every few seconds.
   const live = useStore((st) => Boolean(st.terminals[thread.id])) || thread.run === 'working'
@@ -264,9 +364,34 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
   const reach = new Set([...projectChain(projects, thread.projectId).map((p) => p.id), ...thread.projectIds, ...thread.repos.map((repo) => repo.projectId)])
   const rest = repos.filter((repo) => reach.has(repo.projectId) && !thread.repos.some((used) => used.repoId === repo.id))
 
+  // Folded, the heading still says how much this thread changed.
+  const mineOnly = (changes ?? []).filter((change) => thread.repos.some((repo) => repo.repoId === change.repoId))
+  const added = mineOnly.reduce((sum, change) => sum + (change.added ?? 0), 0)
+  const removed = mineOnly.reduce((sum, change) => sum + (change.removed ?? 0), 0)
+  const heading = (
+    <Head
+      open={open}
+      toggle={toggle}
+      after={
+        !open &&
+        mineOnly.length > 0 && (
+          <span className="h4-note">
+            {mineOnly.length} {mineOnly.length === 1 ? 'file' : 'files'}
+            {added > 0 && <span className="add"> +{added}</span>}
+            {removed > 0 && <span className="del"> −{removed}</span>}
+          </span>
+        )
+      }
+    >
+      Repositories
+      {thread.repos.length > 1 && <span className="count">{thread.repos.length}</span>}
+    </Head>
+  )
+  if (!open) return <section className="panel-section">{heading}</section>
+
   return (
     <section className="panel-section">
-      <h4>Repositories</h4>
+      {heading}
       {(rest.length > 0 || thread.repos.length !== 1) && (
         <div className="project-head">
           <span className="muted small">
@@ -363,10 +488,22 @@ function Session({ thread }: { thread: Thread }): React.JSX.Element {
   const usage = useStore((s) => s.usage)
   const now = useNow()
   const [copied, setCopied] = useState(false)
+  const [open, toggle] = useFold('session', true)
   const model = modelName(models, thread.activeModel || thread.model || models.find((m) => m.value === 'default')?.resolved || '')
   const effort = shownEffort(models, thread.effort, thread.activeEffort)
   const context = thread.context
   const resume = thread.sessionId ? `claude --resume ${thread.sessionId}` : ''
+  // What pays for this thread's turns: the plan Claude Code is signed in with, unless a key or a provider takes over.
+  const plan = usage?.plan?.replace(/^claude\s+/i, '').replace(/^./, (c) => c.toUpperCase())
+  const metered = Boolean(usage?.apiKey || usage?.provider)
+  const paidBy = usage?.apiKey ? 'API key' : usage?.provider ? (PROVIDER[usage.provider] ?? usage.provider) : plan
+  const paidHow = usage?.apiKey
+    ? `Turns are billed by the token to an API key (${usage.apiKey}), not to a Claude plan.`
+    : usage?.provider
+      ? `Turns go through ${PROVIDER[usage.provider] ?? usage.provider} and are billed there, not to a Claude plan.`
+      : plan
+        ? `Turns run on your Claude ${plan} plan, through Claude Code's own sign-in. No API key is used.`
+        : undefined
 
   const copy = (): void => {
     void navigator.clipboard.writeText(resume).then(() => {
@@ -377,71 +514,88 @@ function Session({ thread }: { thread: Thread }): React.JSX.Element {
 
   return (
     <section className="panel-section">
-      <h4>
+      <Head
+        open={open}
+        toggle={toggle}
+        after={
+          <span className={`h4-note ${metered ? 'metered' : ''}`} title={paidHow}>
+            Claude Code{paidBy ? ` · ${paidBy}` : ''}
+          </span>
+        }
+      >
         Session
-        <span className="h4-note">
-          Claude Code{usage?.plan ? ` · ${usage.plan.replace(/^claude\s+/i, '').replace(/^./, (c) => c.toUpperCase())}` : ''}
-        </span>
-      </h4>
-      <dl className="facts">
-        {model && (
-          <>
-            <dt>Model</dt>
+      </Head>
+      {open && (
+        <>
+          <dl className="facts">
+            {model && (
+              <>
+                <dt>Model</dt>
+                <dd>
+                  {model}
+                  {effort && <span className="muted"> · {effort} effort</span>}
+                </dd>
+              </>
+            )}
+            <dt>Context</dt>
             <dd>
-              {model}
-              {effort && <span className="muted"> · {effort} effort</span>}
+              {context ? (
+                <span
+                  className={`context-line usage-${usageLevel(context.percent)}`}
+                  title="How full this session's context window is. Type /compact in the message box to make room."
+                >
+                  <Ring percent={context.percent} />
+                  <b>{context.percent}%</b>
+                  <span className="muted">
+                    {tokens(context.tokens)} of {tokens(context.max)} tokens
+                  </span>
+                </span>
+              ) : (
+                <span className="muted">{thread.sessionId ? 'Measured on the next turn' : 'Starts with the first message'}</span>
+              )}
             </dd>
-          </>
-        )}
-        <dt>Context</dt>
-        <dd>
-          {context ? (
-            <span
-              className={`context-line usage-${usageLevel(context.percent)}`}
-              title="How full this session's context window is. Type /compact in the message box to make room."
-            >
-              <Ring percent={context.percent} />
-              <b>{context.percent}%</b>
-              <span className="muted">
-                {tokens(context.tokens)} of {tokens(context.max)} tokens
-              </span>
-            </span>
-          ) : (
-            <span className="muted">{thread.sessionId ? 'Measured on the next turn' : 'Starts with the first message'}</span>
+            {thread.costUsd > 0 && (
+              <>
+                <dt>Cost</dt>
+                <dd
+                  title={
+                    metered
+                      ? "What this session's tokens cost so far"
+                      : "What this session's tokens would cost at API prices. On a plan nothing is charged per token; they count towards the plan's limits."
+                  }
+                >
+                  ${thread.costUsd.toFixed(2)}
+                </dd>
+              </>
+            )}
+          </dl>
+          {usage && usage.limits.length > 0 && (
+            <div className="usage-list">
+              {usage.limits.map((limit) => (
+                <UsageBar key={limit.label} limit={limit} now={now} />
+              ))}
+              {usage.status === 'rejected' && <p className="link-error">A plan limit is reached. Turns will fail until it starts again.</p>}
+            </div>
           )}
-        </dd>
-        {thread.costUsd > 0 && (
-          <>
-            <dt>Cost</dt>
-            <dd title="What this session's tokens would cost at API prices">${thread.costUsd.toFixed(2)}</dd>
-          </>
-        )}
-      </dl>
-      {usage && usage.limits.length > 0 && (
-        <div className="usage-list">
-          {usage.limits.map((limit) => (
-            <UsageBar key={limit.label} limit={limit} now={now} />
-          ))}
-          {usage.status === 'rejected' && <p className="link-error">A plan limit is reached. Turns will fail until it starts again.</p>}
-        </div>
-      )}
-      {thread.permissionMode !== 'bypassPermissions' && Boolean(thread.allowed?.length) && (
-        <p className="muted small allowed-line">
-          Does not ask about {thread.allowed!.map(allowedLabel).join(', ')}.{' '}
-          <button className="link small" onClick={() => void attempt(api.updateThread(thread.id, { allowed: [] }))}>
-            Ask again
-          </button>
-        </p>
-      )}
-      {resume && (
-        <button
-          className="resume"
-          title="Copies the command that continues this same session in Claude Code's own terminal. Run it in this thread's folder."
-          onClick={copy}
-        >
-          <Icon name="copy" size={13} />
-          <span className="mono">{copied ? 'Copied' : resume}</span>
-        </button>
+          {thread.permissionMode !== 'bypassPermissions' && Boolean(thread.allowed?.length) && (
+            <p className="muted small allowed-line">
+              Does not ask about {thread.allowed!.map(allowedLabel).join(', ')}.{' '}
+              <button className="link small" onClick={() => void attempt(api.updateThread(thread.id, { allowed: [] }))}>
+                Ask again
+              </button>
+            </p>
+          )}
+          {resume && (
+            <button
+              className="resume"
+              title="Copies the command that continues this same session in Claude Code's own terminal. Run it in this thread's folder."
+              onClick={copy}
+            >
+              <Icon name="copy" size={13} />
+              <span className="mono">{copied ? 'Copied' : resume}</span>
+            </button>
+          )}
+        </>
       )}
     </section>
   )
@@ -449,40 +603,54 @@ function Session({ thread }: { thread: Thread }): React.JSX.Element {
 
 /* ---------- the rest of what you used to keep in your head ---------- */
 
+/** What you need when you come back to a thread: where it stands, and what you told yourself. */
 function Recap({ thread }: { thread: Thread }): React.JSX.Element {
   const now = useNow()
   const [showGoal, setShowGoal] = useState(false)
+  const [open, toggle] = useFold('recap', true)
   return (
     <section className="panel-section">
-      <h4>
+      <Head
+        open={open}
+        toggle={toggle}
+        after={
+          open && (
+            <button className="link" disabled={thread.recapPending} onClick={() => void attempt(api.refreshRecap(thread.id))}>
+              {thread.recapPending ? 'Writing…' : 'Rewrite'}
+            </button>
+          )
+        }
+      >
         Where was I?
-        <button className="link" disabled={thread.recapPending} onClick={() => void attempt(api.refreshRecap(thread.id))}>
-          {thread.recapPending ? 'Writing…' : 'Rewrite'}
-        </button>
-      </h4>
-      {thread.recap ? (
+      </Head>
+      {open && (
         <>
-          <p className="recap-summary">{thread.recap.summary}</p>
-          {thread.recap.next && (
-            <p className="recap-next">
-              <b>Next</b> {thread.recap.next}
+          {thread.recap ? (
+            <>
+              <p className="recap-summary">{thread.recap.summary}</p>
+              {thread.recap.next && (
+                <p className="recap-next">
+                  <b>Next</b> {thread.recap.next}
+                </p>
+              )}
+              <p className="muted small">
+                Updated {ago(thread.recap.updatedAt, now) === 'now' ? 'just now' : `${ago(thread.recap.updatedAt, now)} ago`}
+              </p>
+            </>
+          ) : (
+            <p className="muted small">
+              {thread.recapPending
+                ? 'Writing a summary of where this thread stands…'
+                : 'A summary of where this thread stands appears here after the agent finishes a turn.'}
             </p>
           )}
-          <p className="muted small">
-            Updated {ago(thread.recap.updatedAt, now) === 'now' ? 'just now' : `${ago(thread.recap.updatedAt, now)} ago`}
-          </p>
+          <button className="link" onClick={() => setShowGoal((v) => !v)}>
+            {showGoal ? 'Hide' : 'Show'} what you originally asked
+          </button>
+          {showGoal && <p className="goal">{thread.goal}</p>}
+          <Note thread={thread} />
         </>
-      ) : (
-        <p className="muted small">
-          {thread.recapPending
-            ? 'Writing a summary of where this thread stands…'
-            : 'A summary of where this thread stands appears here after the agent finishes a turn.'}
-        </p>
       )}
-      <button className="link" onClick={() => setShowGoal((v) => !v)}>
-        {showGoal ? 'Hide' : 'Show'} what you originally asked
-      </button>
-      {showGoal && <p className="goal">{thread.goal}</p>}
     </section>
   )
 }
@@ -490,46 +658,57 @@ function Recap({ thread }: { thread: Thread }): React.JSX.Element {
 function Overlaps({ thread }: { thread: Thread }): React.JSX.Element | null {
   const all = useStore((s) => s.threads)
   const overlaps = useMemo(() => overlapsFor(thread, Object.values(all)), [thread, all])
+  const [open, toggle] = useFold('overlaps', true)
   if (!overlaps.length) return null
   return (
     <section className="panel-section overlap-box">
-      <h4>Overlapping work</h4>
-      <p className="small">Another thread is changing the same files. Check they are not solving the same problem twice.</p>
-      <ul className="overlap-list">
-        {overlaps.slice(0, 8).map((overlap) => (
-          <li key={overlap.file.repoId + overlap.file.path}>
-            <span className="mono">{overlap.file.path}</span>
-            {overlap.others.map((other) => (
-              <button key={other.id} className="link" onClick={() => useStore.getState().select(other.id)}>
-                {fullTitle(other)}
-              </button>
+      <Head open={open} toggle={toggle}>
+        Overlapping work
+        <span className="count">{overlaps.length}</span>
+      </Head>
+      {open && (
+        <>
+          <p className="small">Another thread is changing the same files. Check they are not solving the same problem twice.</p>
+          <ul className="overlap-list">
+            {overlaps.slice(0, 8).map((overlap) => (
+              <li key={overlap.file.repoId + overlap.file.path}>
+                <span className="mono">{overlap.file.path}</span>
+                {overlap.others.map((other) => (
+                  <button key={other.id} className="link" onClick={() => useStore.getState().select(other.id)}>
+                    {fullTitle(other)}
+                  </button>
+                ))}
+              </li>
             ))}
-          </li>
-        ))}
-      </ul>
+          </ul>
+        </>
+      )}
     </section>
   )
 }
 
 function Plan({ thread }: { thread: Thread }): React.JSX.Element | null {
+  const [open, toggle] = useFold('plan', true)
   if (!thread.plan.length) return null
   const done = thread.plan.filter((p) => p.status === 'completed').length
   return (
     <section className="panel-section">
-      <h4>
+      <Head open={open} toggle={toggle}>
         Plan
         <span className="count">
           {done}/{thread.plan.length}
         </span>
-      </h4>
-      <ul className="plan">
-        {thread.plan.map((item) => (
-          <li key={item.id} className={`plan-${item.status}`}>
-            <span className="plan-mark">{item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '▸' : ''}</span>
-            <span>{item.content}</span>
-          </li>
-        ))}
-      </ul>
+      </Head>
+      {open && (
+        <ul className="plan">
+          {thread.plan.map((item) => (
+            <li key={item.id} className={`plan-${item.status}`}>
+              <span className="plan-mark">{item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '▸' : ''}</span>
+              <span>{item.content}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
@@ -578,23 +757,25 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
 
   return (
     <section className="panel-section">
-      <h4>
-        <span className="clickable" onClick={toggle}>
-          MCP servers
-          <span className="count">
-            {connected}/{thread.mcp.length}
-          </span>
-          {!open && troubled > 0 && (
-            <span className="attention-dot" title={`${troubled} ${troubled === 1 ? 'server needs' : 'servers need'} a sign-in or failed to connect`} />
-          )}
-          <span className="chev">{open ? '▾' : '▸'}</span>
+      <Head
+        open={open}
+        toggle={toggle}
+        after={
+          open && (
+            <button className="link" disabled={refreshing} onClick={() => void refresh()}>
+              {refreshing ? 'Checking…' : 'Check again'}
+            </button>
+          )
+        }
+      >
+        MCP servers
+        <span className="count">
+          {connected}/{thread.mcp.length}
         </span>
-        {open && (
-          <button className="link" disabled={refreshing} onClick={() => void refresh()}>
-            {refreshing ? 'Checking…' : 'Check again'}
-          </button>
+        {!open && troubled > 0 && (
+          <span className="attention-dot" title={`${troubled} ${troubled === 1 ? 'server needs' : 'servers need'} a sign-in or failed to connect`} />
         )}
-      </h4>
+      </Head>
       <ul className="mcp">
         {shown.map((server) => (
           <li key={server.name}>
@@ -643,11 +824,10 @@ function Skills({ thread }: { thread: Thread }): React.JSX.Element | null {
   }
   return (
     <section className="panel-section">
-      <h4 className="clickable" onClick={toggle}>
+      <Head open={open} toggle={toggle}>
         Skills
         <span className="count">{mine.length}</span>
-        <span className="chev end">{open ? '▾' : '▸'}</span>
-      </h4>
+      </Head>
       {open && (
         <ul className="skills">
           {mine.map((skill) => (
@@ -668,8 +848,8 @@ function Note({ thread }: { thread: Thread }): React.JSX.Element {
   const [note, setNote] = useState(thread.note)
   useEffect(() => setNote(thread.note), [thread.note])
   return (
-    <section className="panel-section">
-      <h4>Note to self</h4>
+    <label className="note-part">
+      <span className="sub-head">Note to self</span>
       <textarea
         className="note"
         value={note}
@@ -679,14 +859,15 @@ function Note({ thread }: { thread: Thread }): React.JSX.Element {
           if (note !== thread.note) void attempt(api.updateThread(thread.id, { note }))
         }}
       />
-    </section>
+    </label>
   )
 }
 
 /**
- * Everything that belongs to this one thread and to nothing else: the feature
- * it works on, each of its projects with branch, pull request and changed
- * files, and the Claude Code session behind it.
+ * Everything that belongs to this one thread and to nothing else. First what
+ * you need when you come back to it: where it stands and your own note. Then
+ * the feature it works on, each of its repositories with branch, pull request
+ * and changed files, and the Claude Code session behind it.
  */
 export function ContextPanel({ thread }: { thread: Thread }): React.JSX.Element {
   const integrations = useStore((s) => s.settings.jira.enabled || s.settings.github.enabled)
@@ -708,13 +889,12 @@ export function ContextPanel({ thread }: { thread: Thread }): React.JSX.Element 
 
   return (
     <aside className="context">
-      <Feature thread={thread} groups={groups} loaded={Boolean(known)} />
-      <Projects thread={thread} groups={groups} />
-      <Session thread={thread} />
       <Recap thread={thread} />
       <Overlaps thread={thread} />
       <Plan thread={thread} />
-      <Note thread={thread} />
+      <Feature thread={thread} groups={groups} loaded={Boolean(known)} />
+      <Projects thread={thread} groups={groups} />
+      <Session thread={thread} />
       <Skills thread={thread} />
       <Mcp thread={thread} />
     </aside>

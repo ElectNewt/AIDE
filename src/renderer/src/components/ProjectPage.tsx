@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import type { Effort, PermissionMode, Project, ProjectConfig } from '../../../shared/types'
 import { EFFORTS, projectChain, projectSubtree, resolveConfig } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, bucketOf, modelChoices, modelName, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
+import { ago, bucketOf, modelName, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
 import { Icon, StateIcon } from './icons'
-import { MODES } from './Pickers'
+import { MODES, ModelOptions } from './Pickers'
 import { StatusMark, useNow } from './Sidebar'
 
 /** A text setting that is saved when you leave the field, and inherited again when you empty it. */
@@ -254,11 +254,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
               <option value="">
                 {above.model ? modelName(models, above.model) : 'Claude Code’s choice'} (from {source('model')})
               </option>
-              {modelChoices(models, config.model ?? '').map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
+              <ModelOptions current={config.model ?? ''} placeholder={false} />
             </select>
           </label>
           <label className="field">

@@ -38,8 +38,14 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **The session at a glance.** Each thread shows its model and effort, how full its context window is, what
   it has cost, and how much of your Claude plan's 5-hour and weekly limits is used and when they start
   again. The command to open the same session in Claude Code (`claude --resume …`) is one click away.
-- **Only this thread's things.** The side panel shows the thread's ticket, then each project with the
-  repositories this thread uses: branch, pull request and only the files this thread changed.
+- **It runs on your Claude plan.** AIDE has no API key of its own and never asks for one: every turn is
+  Claude Code, signed in the way it is on your machine. The session heading says what pays, *Claude Code ·
+  Max* for a plan; if an API key or a cloud provider takes over (an `ANTHROPIC_API_KEY` in the environment
+  does that), the heading says so in colour.
+- **Only this thread's things.** The side panel starts with what you need when you come back: where the
+  thread stands and your note to self. Then its ticket, and the repositories this thread uses: branch,
+  pull request and only the files this thread changed. Every section folds away with a click on its
+  heading, each repository folds down to its name, and a long list of files shows its first twelve.
 - **It does not keep asking.** New threads start in *Allow all*: the agent works without asking for
   permission. Settings, a project or a thread can choose *Edits allowed*, *Ask first* or *Plan only*
   instead. When a thread does ask, *Always allow commands* (or file changes, web access, a server's tools)
@@ -52,9 +58,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   of the conversation) and says so in the thread.
 - **Overlap alarm.** If two live threads change the same file, both are flagged, so you do not end up with
   two agents fixing the same bug in different ways.
-- **A load meter, not a limit.** It shows how many threads you have open and Weinberg's estimate of what
-  that costs you. You can open as many as you like; the colour tells you how heavy it is: green up to 3,
-  yellow at 4–5, orange at 6–8, red above 8.
+- **A load meter, not a limit.** It shows how many threads you have open, how many of them need you and
+  how many are working. You can open as many as you like; the colour tells you how many that is: green up
+  to 3, yellow at 4–5, orange at 6–8, red above 8.
 - **Park with a note.** Set a thread aside with a note to your future self; it stops counting toward your
   load.
 - **Review without leaving.** See each thread's diff against the commit it started from, or open the
@@ -64,8 +70,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   known repository works from inside it, so that repository's own Claude settings, skills and MCP servers
   apply; one that starts with none works from the folder its worktrees appear in.
 - **Model and effort per thread.** Pick the model and how hard it thinks when you start a thread, and change
-  either at any time under the message box, also mid-conversation. The lists are the ones your account
-  offers.
+  either at any time under the message box, also mid-conversation. The list is read from Claude Code for
+  your account, so a new model shows up without a new AIDE: first the names that always run their newest
+  version (Opus, Fable, Sonnet, Haiku), then the fixed earlier versions. A new install starts on Opus.
 - **Queue your next message.** While the agent works, keep writing: messages wait in a queue and are sent
   the moment the turn ends. Stop the agent and they are held for you instead of sent.
 - **Your skills.** Type `/` in the message box to pick one of your own, the project's or your plugins'

@@ -110,7 +110,11 @@ export function placeLabel(thread: Thread, projects: Project[]): string {
   return `${project} · ${repos.join(' + ')}`
 }
 
-/** The picker's choices: Claude Code's default, the account's models, and the thread's own if unlisted. */
+/**
+ * The picker's choices: the account's models as Claude Code reports them, and
+ * the thread's own if unlisted. Nothing here names a version; until Claude Code
+ * has answered for the first time, the four family names stand in.
+ */
 export function modelChoices(models: ModelOption[], current: string): ModelOption[] {
   const known = models.length
     ? models
@@ -118,6 +122,14 @@ export function modelChoices(models: ModelOption[], current: string): ModelOptio
   const list = known.filter((m) => m.value && m.value !== 'default')
   if (current && !list.some((m) => m.value === current)) list.push({ value: current, label: current })
   return list
+}
+
+/**
+ * Whether a choice is one fixed version. "opus" is not: Claude Code runs the
+ * newest Opus under that name. "claude-opus-4-8" is, and stays what it is.
+ */
+export function isFixedVersion(model: ModelOption): boolean {
+  return model.resolved ? model.resolved === model.value : /^claude-/.test(model.value)
 }
 
 /** The effort levels the model accepts; all of them while the account has not said. */
@@ -190,6 +202,14 @@ export function modelName(models: ModelOption[], id: string): string {
 
 export function sortByRecent(threads: Thread[]): Thread[] {
   return [...threads].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** What the open threads are up to, in a few words: how many want you, how many are working. */
+export function loadNote(threads: Thread[]): string {
+  const open = threads.filter((thread) => thread.state === 'open')
+  const needs = open.filter((thread) => bucketOf(thread) === 'needs').length
+  const working = open.filter((thread) => bucketOf(thread) === 'working').length
+  return [needs > 0 && `${needs} ${needs === 1 ? 'needs' : 'need'} you`, working > 0 && `${working} working`].filter(Boolean).join(' · ')
 }
 
 export type LoadLevel = 'ok' | 'busy' | 'heavy' | 'over'
