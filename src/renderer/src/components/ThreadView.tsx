@@ -1,0 +1,765 @@
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import type { Effort, Item, PendingRequest, PermissionMode, Skill, Thread } from '../../../shared/types'
+import { describeTool } from '../../../shared/tools'
+import { api, attempt, useStore } from '../store'
+import { bucketOf, duration, effortChoices, modelChoices, repoLabel, statusLabel } from '../util'
+import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
+import { DiffView } from './DiffView'
+
+const EMPTY: Item[] = []
+const NO_SKILLS: Skill[] = []
+
+const MODES: { value: PermissionMode; label: string; hint: string }[] = [
+  { value: 'acceptEdits', label: 'Edits allowed', hint: 'Edits files freely, asks before running commands' },
+  { value: 'default', label: 'Ask first', hint: 'Asks before edits and commands' },
+  { value: 'plan', label: 'Plan only', hint: 'Researches and proposes a plan; changes nothing' },
+  { value: 'bypassPermissions', label: 'No prompts', hint: 'Never asks. Only for work you fully trust' }
+]
+
+const Prose = memo(function Prose({ text }: { text: string }) {
+  return (
+    <div className="prose">
+      <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+    </div>
+  )
+})
+
+function ToolDetail({ item }: { item: Extract<Item, { kind: 'tool' }> }): React.JSX.Element {
+  const { name, input } = item
+  let body: React.JSX.Element
+  if ((name === 'Bash' || name === 'PowerShell') && typeof input.command === 'string') {
+    body = <pre className="code">{input.command}</pre>
+  } else if (name === 'Edit' && typeof input.old_string === 'string') {
+    body = (
+      <pre className="code diff">
+        {String(input.old_string).split('\n').map((line, i) => (
+          <span key={`o${i}`} className="del">{`- ${line}\n`}</span>
+        ))}
+        {String(input.new_string ?? '').split('\n').map((line, i) => (
+          <span key={`n${i}`} className="add">{`+ ${line}\n`}</span>
+        ))}
+      </pre>
+    )
+  } else if (name === 'Write' && typeof input.content === 'string') {
+    body = <pre className="code">{input.content.length > 4000 ? input.content.slice(0, 4000) + '\n…' : input.content}</pre>
+  } else {
+    body = <pre className="code">{JSON.stringify(input, null, 2)}</pre>
+  }
+  return (
+    <div className="tool-detail">
+      {typeof input.file_path === 'string' && <div className="tool-path">{input.file_path}</div>}
+      {body}
+      {item.result && (
+        <pre className={`code result ${item.isError ? 'err' : ''}`}>
+          {item.result.length > 6000 ? item.result.slice(0, 6000) + '\n…' : item.result}
+        </pre>
+      )}
+    </div>
+  )
+}
+
+const ToolRow = memo(function ToolRow({ item }: { item: Extract<Item, { kind: 'tool' }> }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`tool ${item.isError ? 'tool-err' : ''}`} data-item={item.id}>
+      <button className="tool-head" onClick={() => setOpen((v) => !v)}>
+        <span className={`tool-state ${item.done ? (item.isError ? 'bad' : 'ok') : 'run'}`}>
+          {item.done ? (item.isError ? '✕' : '✓') : ''}
+        </span>
+        <span className="tool-text">{describeTool(item.name, item.input)}</span>
+        <span className="chev">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && <ToolDetail item={item} />}
+    </div>
+  )
+})
+
+/** Folds runs of consecutive tool calls into one quiet block between the prose. */
+function groupItems(items: Item[]): (Item | Extract<Item, { kind: 'tool' }>[])[] {
+  const out: (Item | Extract<Item, { kind: 'tool' }>[])[] = []
+  for (const item of items) {
+    const last = out[out.length - 1]
+    if (item.kind === 'tool') {
+      if (Array.isArray(last)) last.push(item)
+      else out.push([item])
+    } else out.push(item)
+  }
+  return out
+}
+
+function Conversation({ thread }: { thread: Thread }): React.JSX.Element {
+  const items = useStore((s) => s.items[thread.id]) ?? EMPTY
+  const loaded = useStore((s) => thread.id in s.items)
+  const stream = useStore((s) => s.stream[thread.id]) ?? ''
+  const focusItem = useStore((s) => (s.focusItem?.threadId === thread.id ? s.focusItem.itemId : null))
+  const scroller = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+  const groups = useMemo(() => groupItems(items), [items])
+
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (el && pinned.current) el.scrollTop = el.scrollHeight
+  }, [items, stream, thread.pending, loaded])
+
+  // Arriving from a search hit: show that message instead of the end of the conversation.
+  useEffect(() => {
+    if (!focusItem || !loaded) return
+    const target = scroller.current?.querySelector(`[data-item="${CSS.escape(focusItem)}"]`)
+    useStore.getState().clearFocusItem()
+    if (!target) return
+    pinned.current = false
+    target.scrollIntoView({ block: 'center' })
+    target.classList.add('flash')
+    const timer = setTimeout(() => target.classList.remove('flash'), 2400)
+    return () => clearTimeout(timer)
+  }, [focusItem, loaded])
+
+  return (
+    <div
+      className="conversation"
+      ref={scroller}
+      onScroll={(e) => {
+        const el = e.currentTarget
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+      }}
+    >
+      <div className="conversation-inner">
+        {groups.map((entry) => {
+          if (Array.isArray(entry)) {
+            return (
+              <div className="tools" key={entry[0].id}>
+                {entry.map((tool) => (
+                  <ToolRow key={tool.id} item={tool} />
+                ))}
+              </div>
+            )
+          }
+          if (entry.kind === 'user') {
+            return (
+              <div className="msg user" key={entry.id} data-item={entry.id}>
+                <div className="bubble">{entry.text}</div>
+              </div>
+            )
+          }
+          if (entry.kind === 'assistant') {
+            return (
+              <div className="msg assistant" key={entry.id} data-item={entry.id}>
+                <Prose text={entry.text} />
+              </div>
+            )
+          }
+          if (entry.kind === 'notice') {
+            return (
+              <div className={`notice ${entry.level}`} key={entry.id} data-item={entry.id}>
+                {entry.text}
+              </div>
+            )
+          }
+          return null
+        })}
+        {stream && (
+          <div className="msg assistant streaming">
+            <Prose text={stream} />
+          </div>
+        )}
+        {thread.run === 'working' && !stream && (
+          <div className="working-line">
+            <span className="spinner" />
+            {thread.activity || 'Working…'}
+          </div>
+        )}
+        {thread.pending && <PendingCard thread={thread} request={thread.pending} />}
+      </div>
+    </div>
+  )
+}
+
+interface Question {
+  question: string
+  header?: string
+  multiSelect?: boolean
+  options: { label: string; description?: string }[]
+}
+
+function QuestionCard({ thread, request }: { thread: Thread; request: PendingRequest }): React.JSX.Element {
+  const questions = (Array.isArray(request.input.questions) ? request.input.questions : []) as Question[]
+  const [picked, setPicked] = useState<Record<string, string[]>>({})
+  const [other, setOther] = useState<Record<string, string>>({})
+
+  const answerOf = (q: Question): string =>
+    [...(picked[q.question] ?? []), other[q.question]?.trim()].filter(Boolean).join(', ')
+  const complete = questions.every((q) => answerOf(q))
+
+  const toggle = (q: Question, label: string): void =>
+    setPicked((prev) => {
+      const current = prev[q.question] ?? []
+      const next = q.multiSelect
+        ? current.includes(label)
+          ? current.filter((l) => l !== label)
+          : [...current, label]
+        : [label]
+      return { ...prev, [q.question]: next }
+    })
+
+  return (
+    <div className="pending question">
+      <div className="pending-kicker">The agent is asking you</div>
+      {questions.map((q) => (
+        <div className="q" key={q.question}>
+          <div className="q-text">{q.question}</div>
+          <div className="q-options">
+            {q.options.map((option) => (
+              <button
+                key={option.label}
+                className={`option ${(picked[q.question] ?? []).includes(option.label) ? 'on' : ''}`}
+                onClick={() => toggle(q, option.label)}
+              >
+                <span className="option-label">{option.label}</span>
+                {option.description && <span className="option-desc">{option.description}</span>}
+              </button>
+            ))}
+          </div>
+          <input
+            className="input"
+            placeholder="Or answer in your own words"
+            value={other[q.question] ?? ''}
+            onChange={(e) => setOther((prev) => ({ ...prev, [q.question]: e.target.value }))}
+          />
+        </div>
+      ))}
+      <div className="pending-actions">
+        <button
+          className="btn primary"
+          disabled={!complete}
+          onClick={() =>
+            void attempt(
+              api.respond(thread.id, request.id, {
+                allow: true,
+                answers: Object.fromEntries(questions.map((q) => [q.question, answerOf(q)]))
+              })
+            )
+          }
+        >
+          Send answer
+        </button>
+        <button
+          className="btn ghost"
+          onClick={() => void attempt(api.respond(thread.id, request.id, { allow: false, message: 'The user skipped the question.' }))}
+        >
+          Skip
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function PendingCard({ thread, request }: { thread: Thread; request: PendingRequest }): React.JSX.Element {
+  const [reason, setReason] = useState('')
+  if (request.kind === 'question') return <QuestionCard thread={thread} request={request} />
+
+  const respond = (allow: boolean, always = false): void =>
+    void attempt(api.respond(thread.id, request.id, { allow, always, message: allow ? undefined : reason.trim() || undefined }))
+
+  if (request.kind === 'plan') {
+    return (
+      <div className="pending plan">
+        <div className="pending-kicker">Plan ready for your review</div>
+        <Prose text={String(request.input.plan ?? '(The plan was written to a file; ask the agent to show it.)')} />
+        <input
+          className="input"
+          placeholder="What should change? (used if you send it back)"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        <div className="pending-actions">
+          <button className="btn primary" onClick={() => respond(true)}>
+            Approve and build
+          </button>
+          <button className="btn ghost" onClick={() => respond(false)}>
+            Keep planning
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const { input } = request
+  if (request.kind === 'signin') {
+    return (
+      <div className="pending permission">
+        <div className="pending-kicker">{request.toolName} asks you to sign in</div>
+        {typeof input.message === 'string' && <div className="pending-title">{input.message}</div>}
+        <div className="tool-path">{String(input.url ?? '')}</div>
+        <div className="pending-actions">
+          <button className="btn primary" onClick={() => respond(true)}>
+            Open the page
+          </button>
+          <button className="btn ghost" onClick={() => respond(false)}>
+            Decline
+          </button>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className="pending permission">
+      <div className="pending-kicker">Needs your permission</div>
+      <div className="pending-title">{request.title || describeTool(request.toolName, input)}</div>
+      {/* Show exactly what would run or change, the same way a finished tool call is shown. */}
+      <ToolDetail item={{ id: request.id, kind: 'tool', name: request.toolName, input, done: false, ts: 0 }} />
+      <input
+        className="input"
+        placeholder="If you deny: tell the agent what to do instead (optional)"
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+      />
+      <div className="pending-actions">
+        <button className="btn primary" onClick={() => respond(true)}>
+          Allow
+        </button>
+        {request.canAlways && (
+          <button className="btn" onClick={() => respond(true, true)}>
+            Always allow
+          </button>
+        )}
+        <button className="btn ghost" onClick={() => respond(false)}>
+          Deny
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Skills whose name matches what was typed after the slash; names that start with it come first. */
+function matchSkills(skills: Skill[], typed: string): Skill[] {
+  const q = typed.toLowerCase()
+  const starts = skills.filter((s) => s.name.toLowerCase().startsWith(q) || s.name.toLowerCase().includes(`:${q}`))
+  const contains = skills.filter((s) => !starts.includes(s) && s.name.toLowerCase().includes(q))
+  return [...starts, ...contains].slice(0, 8)
+}
+
+/** Messages written while the agent was busy, waiting to be sent. */
+function Queue({ thread, busy }: { thread: Thread; busy: boolean }): React.JSX.Element | null {
+  if (!thread.queue.length) return null
+  return (
+    <div className="queue">
+      <div className="queue-head">
+        {busy ? 'Queued. Sent when this turn ends' : 'Not sent, because the turn did not finish'}
+        {!busy && (
+          <button className="link" onClick={() => void attempt(api.send(thread.id, ''))}>
+            Send now
+          </button>
+        )}
+      </div>
+      {thread.queue.map((message) => (
+        <div className="queued" key={message.id}>
+          <span className="queued-text">{message.text}</span>
+          <button
+            className="link"
+            title="Take it back into the box to change it"
+            onClick={() => {
+              const { drafts, setDraft } = useStore.getState()
+              const draft = drafts[thread.id]?.trim()
+              setDraft(thread.id, draft ? `${message.text}\n${draft}` : message.text)
+              void attempt(api.unqueue(thread.id, message.id))
+            }}
+          >
+            Edit
+          </button>
+          <button className="link" title="Remove" onClick={() => void attempt(api.unqueue(thread.id, message.id))}>
+            ✕
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** How the agent runs in this thread: which model, how hard it thinks, what it may do without asking. */
+function Controls({ thread }: { thread: Thread }): React.JSX.Element {
+  const models = useStore((s) => s.models)
+  return (
+    <div className="controls">
+      <select
+        className="select quiet"
+        value={thread.model}
+        title={thread.activeModel ? `Last turn ran on ${thread.activeModel}` : 'Model for this thread'}
+        onChange={(e) => void attempt(api.updateThread(thread.id, { model: e.target.value }))}
+      >
+        <option value="">Default model</option>
+        {modelChoices(models, thread.model).map((model) => (
+          <option key={model.value} value={model.value} title={model.description}>
+            {model.label}
+          </option>
+        ))}
+      </select>
+      <select
+        className="select quiet"
+        value={thread.effort}
+        title={`How hard the model thinks before it answers. Higher is slower and costs more.${thread.activeEffort ? ` Last turn ran at ${thread.activeEffort}.` : ''}`}
+        onChange={(e) => void attempt(api.updateThread(thread.id, { effort: e.target.value as Effort }))}
+      >
+        {effortChoices(models, thread.model, thread.effort).map((effort) => (
+          <option key={effort.value} value={effort.value}>
+            {effort.label}
+          </option>
+        ))}
+      </select>
+      <select
+        className="select quiet"
+        value={thread.permissionMode}
+        title={MODES.find((m) => m.value === thread.permissionMode)?.hint}
+        onChange={(e) => void attempt(api.updateThread(thread.id, { permissionMode: e.target.value as PermissionMode }))}
+      >
+        {MODES.map((mode) => (
+          <option key={mode.value} value={mode.value} title={mode.hint}>
+            {mode.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  )
+}
+
+function Composer({ thread }: { thread: Thread }): React.JSX.Element {
+  const text = useStore((s) => s.drafts[thread.id]) ?? ''
+  const skills = useStore((s) => s.skills[thread.id]) ?? NO_SKILLS
+  const setText = (value: string): void => useStore.getState().setDraft(thread.id, value)
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const [pick, setPick] = useState(0)
+  const [closed, setClosed] = useState('')
+  const busy = thread.run === 'working' || thread.run === 'blocked'
+
+  // The skill menu is open while the message is just "/something", with no space typed yet.
+  const typed = /^\/(\S*)$/.exec(text)?.[1]
+  const options = useMemo(
+    () => (typed === undefined || closed === text ? [] : matchSkills(skills, typed)),
+    [skills, typed, closed, text]
+  )
+  const chosen = /^\/(\S+)\s/.exec(text)?.[1]
+  const running = chosen ? skills.find((s) => s.name === chosen) : undefined
+
+  useEffect(() => {
+    ref.current?.focus()
+  }, [thread.id])
+
+  useEffect(() => setPick(0), [typed])
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 220) + 'px'
+  }, [text])
+
+  const send = (): void => {
+    const value = text.trim()
+    if (!value) return
+    setText('')
+    useStore.getState().dismissReentry()
+    // While the agent is busy this joins the queue instead.
+    void attempt(api.send(thread.id, value))
+  }
+
+  const complete = (skill: Skill): void => {
+    setText(`/${skill.name} `)
+    ref.current?.focus()
+  }
+
+  return (
+    <div className="composer-wrap">
+      <Queue thread={thread} busy={busy} />
+      {options.length > 0 && (
+        <div className="skill-menu" role="listbox">
+          {options.map((skill, i) => (
+            <button
+              key={skill.name}
+              role="option"
+              aria-selected={i === pick}
+              className={`skill-option ${i === pick ? 'on' : ''}`}
+              onMouseEnter={() => setPick(i)}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                complete(skill)
+              }}
+            >
+              <span className="skill-name">
+                /{skill.name}
+                {skill.argumentHint && <span className="skill-args"> {skill.argumentHint}</span>}
+              </span>
+              <span className="skill-desc">{skill.description}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {running && (
+        <div className="skill-hint">
+          <b>/{running.name}</b>
+          {running.argumentHint && <span className="skill-args"> {running.argumentHint}</span>} — {running.description}
+        </div>
+      )}
+      <div className="composer">
+        <textarea
+          ref={ref}
+          rows={1}
+          value={text}
+          placeholder={
+            thread.run === 'blocked'
+              ? 'Answer the request above. A message written here is sent after this turn'
+              : thread.run === 'working'
+                ? 'The agent is working. Write your next message; it is sent when this turn ends'
+                : 'Tell the agent what to do next. Type / for a skill'
+          }
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (options.length) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                setPick((i) => (i + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length)
+                return
+              }
+              if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                e.preventDefault()
+                complete(options[pick] ?? options[0])
+                return
+              }
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setClosed(text)
+                return
+              }
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              send()
+            }
+          }}
+        />
+        {busy ? (
+          <>
+            <button className="btn primary" disabled={!text.trim()} title="Send it when this turn ends" onClick={send}>
+              Queue
+            </button>
+            <button className="btn danger" onClick={() => void attempt(api.stop(thread.id))}>
+              Stop
+            </button>
+          </>
+        ) : (
+          <button className="btn primary" disabled={!text.trim()} onClick={send}>
+            Send
+          </button>
+        )}
+      </div>
+      <Controls thread={thread} />
+    </div>
+  )
+}
+
+function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): React.JSX.Element {
+  const [title, setTitle] = useState(thread.title)
+  useEffect(() => setTitle(thread.title), [thread.title])
+  const { setDialog } = useStore.getState()
+  const bucket = bucketOf(thread)
+  const terminal = useStore((s) => Boolean(s.terminals[thread.id]))
+  const showContext = useStore((s) => s.showContext)
+  const [menu, setMenu] = useState(false)
+
+  const park =
+    thread.state === 'open' ? (
+      <button className="btn" title="Set this aside with a note, and take it off your mental load" onClick={() => setDialog('park')}>
+        Park
+      </button>
+    ) : (
+      <button className="btn" onClick={() => void attempt(api.updateThread(thread.id, { state: 'open' }))}>
+        {thread.state === 'done' ? 'Reopen' : 'Resume'}
+      </button>
+    )
+  const done = thread.state !== 'done' && (
+    <button className="btn" title="Finished: nothing left to remember" onClick={() => void attempt(api.updateThread(thread.id, { state: 'done' }))}>
+      Done
+    </button>
+  )
+
+  const commitTitle = (): void => {
+    if (title.trim() && title.trim() !== thread.title) void attempt(api.updateThread(thread.id, { title }))
+    else setTitle(thread.title)
+  }
+
+  return (
+    <header className="thread-head">
+      <div className="thread-head-main">
+        <input
+          className="title-input"
+          value={title}
+          spellCheck={false}
+          onChange={(e) => setTitle(e.target.value)}
+          onBlur={commitTitle}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+          }}
+        />
+        <div className="thread-meta">
+          <span className={`pill pill-${bucket} ${thread.run === 'error' ? 'pill-error' : ''}`}>{statusLabel(thread)}</span>
+          {thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
+          <span title={thread.repos.map((r) => `${r.name}: ${r.cwd}`).join('\n')}>{repoLabel(thread)}</span>
+          <span className="mono" title={thread.cwd}>
+            {thread.repos[0]?.isolated
+              ? thread.repos[0].branch
+              : `${thread.repos[0]?.branch ?? 'no git'} · shared folder`}
+          </span>
+          {thread.costUsd > 0 && <span title="Estimated cost of this thread">${thread.costUsd.toFixed(2)}</span>}
+        </div>
+      </div>
+      <div className="thread-actions">
+        <button
+          className={`btn icon ${terminal ? 'on' : ''}`}
+          title={`Terminal in this thread's folder (Ctrl+\`)`}
+          aria-pressed={terminal}
+          onClick={() => useStore.getState().toggleTerminal(thread.id)}
+        >
+          <span className="mono">&gt;_</span>
+        </button>
+        {inSplit ? (
+          <button className="btn icon" title="Close this pane (Ctrl+\)" onClick={() => useStore.getState().closePane(thread.id)}>
+            <SplitIcon close />
+          </button>
+        ) : (
+          <button className="btn icon" title="Show another thread beside this one (Ctrl+\)" onClick={() => useStore.getState().toggleSplit()}>
+            <SplitIcon />
+          </button>
+        )}
+        {!inSplit && park}
+        {!inSplit && done}
+        <div className="menu-wrap" onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setMenu(false)}>
+          <button className="btn ghost icon" title="More" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
+            ⋯
+          </button>
+          {menu && (
+            <div className="menu" onClick={() => setMenu(false)}>
+              {inSplit && park}
+              {inSplit && done}
+              <button className="btn ghost" onClick={() => useStore.getState().setShowContext(!showContext)}>
+                {showContext ? 'Hide the side panel' : 'Show the side panel'}
+              </button>
+              <button className="btn ghost danger-text" onClick={() => setDialog('delete')}>
+                Delete thread…
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  )
+}
+
+function SplitIcon({ close }: { close?: boolean }): React.JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+      <rect x="1.7" y="2.7" width="12.6" height="10.6" rx="1.8" />
+      <path d="M8 2.7v10.6" />
+      {close && <path d="M10 6.4l2.4 3.2M12.4 6.4 10 9.6" />}
+    </svg>
+  )
+}
+
+/** A real shell in the thread's folder, under the conversation. It keeps running while hidden. */
+function TerminalPanel({ thread }: { thread: Thread }): React.JSX.Element {
+  const body = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState(() => Number(localStorage.getItem('aide.terminal.height')) || 280)
+
+  useEffect(() => (body.current ? attachTerminal(thread.id, body.current) : undefined), [thread.id])
+
+  const drag = (e: React.MouseEvent): void => {
+    e.preventDefault()
+    const from = e.clientY
+    const start = height
+    let latest = start
+    const move = (ev: MouseEvent): void => {
+      latest = Math.max(110, Math.min(window.innerHeight - 240, start + from - ev.clientY))
+      setHeight(latest)
+    }
+    const up = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      localStorage.setItem('aide.terminal.height', String(Math.round(latest)))
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+
+  const end = (): void => {
+    void attempt(api.termKill(thread.id))
+    disposeTerminal(thread.id)
+    useStore.getState().toggleTerminal(thread.id)
+  }
+
+  return (
+    <div className="terminal" style={{ height }}>
+      <div className="terminal-grip" onMouseDown={drag} />
+      <div className="terminal-bar">
+        <span className="terminal-title">Terminal</span>
+        <span className="mono muted terminal-cwd" title={thread.cwd}>
+          {thread.cwd}
+        </span>
+        <button className="link" title="End the shell and close the panel" onClick={end}>
+          End
+        </button>
+        <button className="link" title="Hide the panel; the shell keeps running" onClick={() => useStore.getState().toggleTerminal(thread.id)}>
+          Hide
+        </button>
+      </div>
+      <div className="terminal-body" ref={body} onMouseDown={() => setTimeout(() => focusTerminal(thread.id), 0)} />
+    </div>
+  )
+}
+
+/** What greets you when you come back to a thread you had left for a while. */
+function ReentryBanner({ thread }: { thread: Thread }): React.JSX.Element | null {
+  const reentry = useStore((s) => s.reentry)
+  if (!reentry || reentry.threadId !== thread.id || !thread.recap) return null
+  return (
+    <div className="reentry">
+      <div className="reentry-body">
+        <div className="reentry-kicker">Welcome back. You were away {duration(reentry.awayMs)}.</div>
+        <div className="reentry-summary">{thread.recap.summary}</div>
+        {thread.recap.next && (
+          <div className="reentry-next">
+            <b>Next:</b> {thread.recap.next}
+          </div>
+        )}
+        {thread.note.trim() && (
+          <div className="reentry-next">
+            <b>Your note:</b> {thread.note.trim()}
+          </div>
+        )}
+      </div>
+      <button className="btn ghost" onClick={() => useStore.getState().dismissReentry()}>
+        Got it
+      </button>
+    </div>
+  )
+}
+
+export function ThreadView({ thread, inSplit = false }: { thread: Thread; inSplit?: boolean }): React.JSX.Element {
+  const openFile = useStore((s) => (s.openFile?.threadId === thread.id ? s.openFile : null))
+  const terminal = useStore((s) => Boolean(s.terminals[thread.id]))
+  return (
+    <div className="thread" data-thread={thread.id}>
+      <Header thread={thread} inSplit={inSplit} />
+      <div className="thread-body">
+        {openFile ? (
+          <DiffView thread={thread} target={openFile} />
+        ) : (
+          <>
+            <ReentryBanner thread={thread} />
+            <Conversation thread={thread} />
+            <Composer thread={thread} />
+          </>
+        )}
+      </div>
+      {terminal && <TerminalPanel thread={thread} />}
+    </div>
+  )
+}

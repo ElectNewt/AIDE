@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+*.log
+.DS_Store
+
+# Local secrets and machine-specific settings
+.env
+.env.*
+.claude/settings.local.json

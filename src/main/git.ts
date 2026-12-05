@@ -1,0 +1,249 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { FileChange, Project } from '../shared/types'
+
+function git(cwd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      args,
+      { cwd, maxBuffer: 32 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error((stderr || err.message).trim()))
+        else resolve(stdout)
+      }
+    )
+  })
+}
+
+export async function isRepo(dir: string): Promise<boolean> {
+  try {
+    return (await git(dir, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true'
+  } catch {
+    return false
+  }
+}
+
+export async function headSha(dir: string): Promise<string | undefined> {
+  try {
+    return (await git(dir, ['rev-parse', '--verify', 'HEAD'])).trim()
+  } catch {
+    return undefined // A repository with no commits yet.
+  }
+}
+
+export async function currentBranch(dir: string): Promise<string | null> {
+  try {
+    const name = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+    return name && name !== 'HEAD' ? name : null
+  } catch {
+    return null
+  }
+}
+
+export async function listBranches(dir: string): Promise<string[]> {
+  try {
+    const out = await git(dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+    return out.split('\n').map((s) => s.trim()).filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+export function slugify(text: string): string {
+  const slug = text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36)
+    .replace(/-+$/, '')
+  return slug || 'thread'
+}
+
+export interface Worktree {
+  path: string
+  branch: string
+  baseSha: string
+}
+
+/** The folder that holds one thread's worktrees, one subfolder per repository. */
+export function workspaceDir(workspace: string): string {
+  return path.join(os.homedir(), '.aide', 'worktrees', workspace)
+}
+
+/**
+ * Gives a thread its own checkout and branch of a repository, so parallel
+ * agents never write into each other's files. Worktrees live outside the
+ * repository, under ~/.aide/worktrees/<thread>/<repository>.
+ */
+export async function createWorktree(
+  project: Project,
+  workspace: string,
+  folder: string,
+  branch: string,
+  base?: string
+): Promise<Worktree> {
+  const baseRef = base || 'HEAD'
+  let baseSha: string
+  try {
+    baseSha = (await git(project.path, ['rev-parse', '--verify', `${baseRef}^{commit}`])).trim()
+  } catch {
+    throw new Error(
+      `${project.name} has no commits yet, so it cannot have worktrees. Make a first commit, or create the thread without isolation.`
+    )
+  }
+  const root = workspaceDir(workspace)
+  fs.mkdirSync(root, { recursive: true })
+  const dir = path.join(root, folder)
+  await git(project.path, ['worktree', 'add', '-b', branch, dir, baseSha])
+  return { path: dir, branch, baseSha }
+}
+
+/** Removes a thread's workspace folder once its worktrees are gone. Leaves it if anything remains. */
+export function removeWorkspaceIfEmpty(dir: string): void {
+  const root = path.join(os.homedir(), '.aide', 'worktrees')
+  const parent = path.dirname(dir)
+  if (path.dirname(parent) !== root) return
+  try {
+    fs.rmdirSync(parent) // Fails, as intended, when the folder is not empty.
+  } catch {
+    // Still in use.
+  }
+}
+
+export interface Remote {
+  host: string
+  owner: string
+  repo: string
+}
+
+/** Where the repository's `origin` lives, parsed from either the https or the ssh form. */
+export async function originRemote(dir: string): Promise<Remote | undefined> {
+  let url: string
+  try {
+    url = (await git(dir, ['remote', 'get-url', 'origin'])).trim()
+  } catch {
+    return undefined
+  }
+  const match =
+    /^(?:https?:\/\/|ssh:\/\/)(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url) ??
+    /^(?:[^@]+@)?([^:/]+):(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url)
+  if (!match) return undefined
+  return { host: match[1], owner: match[2], repo: match[3] }
+}
+
+/** The branch `origin` treats as its main one, e.g. "main". */
+export async function defaultBranch(dir: string): Promise<string | undefined> {
+  try {
+    const ref = (await git(dir, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim()
+    return ref.replace(/^origin\//, '') || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export interface BranchStatus {
+  /** Files changed but not committed. */
+  dirty: number
+  /** Commits since `base`. */
+  commits: number
+  /** Commits not on the branch's upstream yet; undefined when it has none. */
+  unpushed?: number
+  hasRemote: boolean
+}
+
+export async function branchStatus(cwd: string, base: string | undefined): Promise<BranchStatus> {
+  const [porcelain, count, upstream, remotes] = await Promise.all([
+    git(cwd, ['status', '--porcelain']).catch(() => ''),
+    base ? git(cwd, ['rev-list', '--count', `${base}..HEAD`]).catch(() => '0') : Promise.resolve('0'),
+    git(cwd, ['rev-list', '--count', '@{upstream}..HEAD']).catch(() => undefined),
+    git(cwd, ['remote']).catch(() => '')
+  ])
+  return {
+    dirty: porcelain.split('\n').filter((line) => line.trim()).length,
+    commits: Number(count.trim()) || 0,
+    unpushed: upstream === undefined ? undefined : Number(upstream.trim()) || 0,
+    hasRemote: remotes.split('\n').some((name) => name.trim() === 'origin')
+  }
+}
+
+/** Commits everything in the working folder. Returns false when there was nothing to commit. */
+export async function commitAll(cwd: string, message: string): Promise<boolean> {
+  await git(cwd, ['add', '-A'])
+  const staged = await git(cwd, ['diff', '--cached', '--name-only'])
+  if (!staged.trim()) return false
+  await git(cwd, ['commit', '-m', message])
+  return true
+}
+
+/** Pushes the branch to `origin` and makes that its upstream. Signs in through git's own credential helper. */
+export function push(cwd: string, branch: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['push', '--set-upstream', 'origin', `HEAD:refs/heads/${branch}`],
+      // No terminal exists to type a password into; fail instead of hanging.
+      { cwd, windowsHide: true, timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (err, _stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim().split('\n').slice(-3).join('\n'))) : resolve())
+    )
+  })
+}
+
+export async function removeWorktree(repo: string, dir: string): Promise<void> {
+  try {
+    await git(repo, ['worktree', 'remove', '--force', dir])
+  } catch {
+    // Already gone, or locked by another process: prune what git still lists.
+    await git(repo, ['worktree', 'prune']).catch(() => undefined)
+  }
+  removeWorkspaceIfEmpty(dir)
+}
+
+/** A changed file within one repository; the caller adds which repository. */
+export type RepoChange = Omit<FileChange, 'projectId' | 'repo'>
+
+const STATUS: Record<string, FileChange['status']> = {
+  A: 'added',
+  M: 'modified',
+  D: 'deleted',
+  R: 'renamed',
+  C: 'added',
+  T: 'modified'
+}
+
+/** Everything that differs from the thread's starting commit, committed or not, plus new files. */
+export async function changes(cwd: string, base: string | undefined): Promise<RepoChange[]> {
+  const byPath = new Map<string, RepoChange>()
+  if (base) {
+    const [names, nums] = await Promise.all([
+      git(cwd, ['diff', '--name-status', base]).catch(() => ''),
+      git(cwd, ['diff', '--numstat', base]).catch(() => '')
+    ])
+    for (const line of names.split('\n')) {
+      if (!line.trim()) continue
+      const cols = line.split('\t')
+      const file = cols[cols.length - 1]
+      byPath.set(file, { path: file, status: STATUS[cols[0][0]] ?? 'modified' })
+    }
+    for (const line of nums.split('\n')) {
+      const [added, removed, file] = line.split('\t')
+      const change = file ? byPath.get(file) : undefined
+      if (!change) continue
+      if (added !== '-') change.added = Number(added)
+      if (removed !== '-') change.removed = Number(removed)
+    }
+  }
+  const untracked = await git(cwd, ['ls-files', '--others', '--exclude-standard']).catch(() => '')
+  for (const file of untracked.split('\n')) {
+    if (file.trim() && !byPath.has(file)) byPath.set(file, { path: file, status: 'untracked' })
+  }
+  return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path))
+}
+
+export async function diff(cwd: string, base: string | undefined, file: string): Promise<string> {
+  if (!base) return ''
+  return git(cwd, ['diff', base, '--', file]).catch(() => '')
+}

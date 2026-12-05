@@ -1,0 +1,843 @@
+import { randomUUID } from 'node:crypto'
+import os from 'node:os'
+import path from 'node:path'
+import type {
+  CanUseTool,
+  Options,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage
+} from '@anthropic-ai/claude-agent-sdk'
+import type { AideEvent, Effort, Item, PendingRequest, RequestResponse, Skill, Thread } from '../shared/types'
+import { findPrUrls } from '../shared/types'
+import { describeTool, isFileEditTool } from '../shared/tools'
+import * as git from './git'
+import type { Store } from './store'
+
+type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
+let sdk: Promise<Sdk> | undefined
+// The SDK is ESM-only; load it lazily so the app starts even if it is missing.
+const loadSdk = (): Promise<Sdk> => (sdk ??= import('@anthropic-ai/claude-agent-sdk'))
+
+export interface Host {
+  store: Store
+  emit(event: AideEvent): void
+  /** Persist and broadcast a thread after changing it. */
+  touch(thread: Thread): void
+  notify(thread: Thread, body: string): void
+  /** Explicit path to the Claude Code binary, when the SDK's default lookup would not work. */
+  claudePath(): string | undefined
+  openExternal(url: string): void
+}
+
+/** Built-in commands that only make sense inside Claude Code's own terminal UI. */
+const TERMINAL_ONLY = new Set([
+  'agents', 'auto-mode-setup', 'autocompact', 'chrome', 'color', 'config', 'doctor', 'effort', 'exit', 'fast',
+  'focus', 'heapdump', 'help', 'hooks', 'ide', 'keybindings', 'login', 'logout', 'mcp', 'memory', 'mobile', 'model',
+  'output-style', 'permissions', 'plugin', 'remote-control', 'rename', 'resume', 'rewind', 'sandbox', 'status',
+  'statusline', 'stickers', 'tasks', 'teleport', 'terminal-setup', 'theme', 'upgrade', 'vim', 'voice'
+])
+
+/** Tool calls whose output names the pull request they just opened. */
+const OPENS_PR = /\bgh\s+pr\s+create\b|create_pull_request|create_pr\b/i
+
+interface Run {
+  abort: AbortController
+  query?: Query
+  stopRequested: boolean
+  resolvers: Map<string, (r: RequestResponse) => void>
+  /** Serialises permission prompts so the user answers one at a time. */
+  gate: Promise<unknown>
+  stream: string
+  streamTimer?: NodeJS.Timeout
+  /** tool_use id -> transcript item, to attach results. */
+  tools: Map<string, Extract<Item, { kind: 'tool' }>>
+  errored: boolean
+}
+
+const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+
+function toolResultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((block: { type?: string; text?: string }) =>
+      block.type === 'text' ? (block.text ?? '') : block.type ? `[${block.type}]` : ''
+    )
+    .join('\n')
+}
+
+export class AgentManager {
+  private runs = new Map<string, Run>()
+  private modelsAt = 0
+  /** What each thread's agent can run as "/name", as last reported by Claude Code. */
+  private skills = new Map<string, Skill[]>()
+  private probes = new Map<string, Promise<Skill[]>>()
+  /** MCP sign-ins waiting in the browser, by thread. */
+  private logins = new Map<string, AbortController>()
+  private terminalOnly = new Set(TERMINAL_ONLY)
+
+  constructor(private host: Host) {}
+
+  isRunning(threadId: string): boolean {
+    return this.runs.has(threadId)
+  }
+
+  private addItem(threadId: string, item: Item): void {
+    this.host.store.appendItem(threadId, item)
+    this.host.emit({ type: 'item', threadId, item })
+  }
+
+  private notice(threadId: string, text: string, level: 'info' | 'error' = 'info'): void {
+    this.addItem(threadId, { id: randomUUID(), kind: 'notice', text, level, ts: Date.now() })
+  }
+
+  /**
+   * Hands your message to the thread's agent and returns immediately. While
+   * the agent is busy the message waits in the thread's queue instead, and is
+   * sent the moment the current turn ends.
+   */
+  send(threadId: string, text: string): void {
+    const thread = this.host.store.thread(threadId)
+    if (!thread) throw new Error('Thread not found')
+    if (text) thread.queue.push({ id: randomUUID(), text })
+    if (this.runs.has(threadId)) {
+      this.host.touch(thread)
+      return
+    }
+    this.startNext(thread)
+  }
+
+  unqueue(threadId: string, messageId: string): void {
+    const thread = this.host.store.thread(threadId)
+    if (!thread) return
+    thread.queue = thread.queue.filter((message) => message.id !== messageId)
+    this.host.touch(thread)
+  }
+
+  /** Starts a turn with what is waiting in the queue. Returns false when nothing is. */
+  private startNext(thread: Thread): boolean {
+    if (!thread.queue.length) return false
+    // Messages written one after another become one turn. A "/skill" must stand alone to be run as one.
+    const isCommand = (text: string): boolean => text.startsWith('/')
+    let take = 1
+    if (!isCommand(thread.queue[0].text)) {
+      while (take < thread.queue.length && !isCommand(thread.queue[take].text)) take++
+    }
+    const batch = thread.queue.splice(0, take)
+    for (const message of batch) {
+      this.addItem(thread.id, { id: message.id, kind: 'user', text: message.text, ts: Date.now() })
+    }
+    thread.run = 'working'
+    thread.activity = 'Thinking…'
+    thread.lastError = undefined
+    thread.unread = false
+    if (thread.state === 'done') thread.state = 'open'
+    thread.updatedAt = Date.now()
+    this.host.touch(thread)
+    void this.runTurn(thread, batch.map((message) => message.text).join('\n\n'))
+    return true
+  }
+
+  async stop(threadId: string): Promise<void> {
+    const run = this.runs.get(threadId)
+    if (!run) return
+    run.stopRequested = true
+    for (const resolve of run.resolvers.values()) resolve({ allow: false, message: 'Stopped by the user.' })
+    run.resolvers.clear()
+    // Ask nicely first so the session is saved cleanly; force it if that hangs.
+    const force = setTimeout(() => run.abort.abort(), 4000)
+    try {
+      await run.query?.interrupt()
+    } catch {
+      run.abort.abort()
+    } finally {
+      if (!this.runs.has(threadId)) clearTimeout(force)
+    }
+  }
+
+  respond(threadId: string, requestId: string, response: RequestResponse): void {
+    const resolve = this.runs.get(threadId)?.resolvers.get(requestId)
+    if (resolve) resolve(response)
+  }
+
+  private async runTurn(thread: Thread, text: string): Promise<void> {
+    let release!: () => void
+    const turnDone = new Promise<void>((r) => (release = r))
+    const run: Run = {
+      abort: new AbortController(),
+      stopRequested: false,
+      resolvers: new Map(),
+      gate: Promise.resolve(),
+      stream: '',
+      tools: new Map(),
+      errored: false
+    }
+    this.runs.set(thread.id, run)
+    const stderr: string[] = []
+
+    try {
+      const { query } = await loadSdk()
+
+      // Streaming input keeps the control channel open for permission prompts
+      // until the turn's result arrives.
+      async function* input(): AsyncGenerator<SDKUserMessage> {
+        yield {
+          type: 'user',
+          message: { role: 'user', content: text },
+          parent_tool_use_id: null
+        } as SDKUserMessage
+        await turnDone
+      }
+
+      const options: Options = {
+        ...this.options(thread),
+        resume: thread.sessionId,
+        abortController: run.abort,
+        model: thread.model || undefined,
+        effort: thread.effort || undefined,
+        permissionMode: thread.permissionMode,
+        allowDangerouslySkipPermissions: thread.permissionMode === 'bypassPermissions',
+        includePartialMessages: true,
+        systemPrompt: { type: 'preset', preset: 'claude_code', append: this.briefing(thread) },
+        canUseTool: this.permissionHandler(thread, run),
+        // An MCP server may ask you to open a page mid-turn, typically to sign in.
+        onElicitation: async (request, { signal }) => {
+          if (request.mode !== 'url' || !request.url) return { action: 'decline' }
+          const response = await this.ask(
+            thread,
+            run,
+            {
+              id: randomUUID(),
+              kind: 'signin',
+              toolName: request.serverName,
+              input: { url: request.url, message: request.message },
+              canAlways: false
+            },
+            signal,
+            `${request.serverName} asks you to sign in.`
+          )
+          if (!response.allow) return { action: 'decline' }
+          this.host.openExternal(request.url)
+          return { action: 'accept' }
+        },
+        stderr: (data) => {
+          stderr.push(data)
+          if (stderr.length > 30) stderr.shift()
+        }
+      }
+
+      const q = query({ prompt: input(), options })
+      run.query = q
+      for await (const message of q) {
+        this.handle(thread, run, message)
+        if (message.type === 'result') {
+          release()
+          // The process should exit once its input closes; do not wait forever for it.
+          setTimeout(() => run.abort.abort(), 8000).unref()
+        }
+      }
+    } catch (err) {
+      if (!run.stopRequested && !run.abort.signal.aborted) {
+        run.errored = true
+        const detail = stderr.join('').trim().split('\n').slice(-6).join('\n')
+        const message = err instanceof Error ? err.message : String(err)
+        thread.lastError = message
+        this.notice(thread.id, detail ? `${message}\n${detail}` : message, 'error')
+      }
+    } finally {
+      release()
+      clearTimeout(run.streamTimer)
+      this.runs.delete(thread.id)
+      await this.settle(thread, run)
+    }
+  }
+
+  /** What the agent should know about the thread beyond the conversation: its repositories and ticket. */
+  private briefing(thread: Thread): string | undefined {
+    const parts: string[] = []
+    if (thread.repos.length > 1) {
+      parts.push(
+        'This task spans several repositories. Each has its own checkout for this task; make all changes inside these folders:\n' +
+          thread.repos
+            .map((repo) => `- ${repo.name}: ${repo.cwd}${repo.branch ? ` (branch ${repo.branch})` : ''}`)
+            .join('\n')
+      )
+    }
+    if (thread.ticket) {
+      parts.push(
+        `This work belongs to ticket ${thread.ticket}${thread.ticketTitle ? ` ("${thread.ticketTitle}")` : ''}. ` +
+          'Reference that key in commit messages and pull request titles.'
+      )
+    }
+    return parts.length ? parts.join('\n\n') : undefined
+  }
+
+  /** Switches the model, also for a turn that is already running. */
+  setModel(threadId: string, model: string): void {
+    void this.runs.get(threadId)?.query?.setModel(model || undefined).catch(() => undefined)
+  }
+
+  /** Changes how hard the model thinks, also for a turn that is already running. */
+  setEffort(threadId: string, effort: Effort): void {
+    void this.runs
+      .get(threadId)
+      ?.query?.applyFlagSettings({ effortLevel: effort || null })
+      .catch(() => undefined)
+  }
+
+  /* ---------- skills and MCP servers ---------- */
+
+  private options(thread: Thread): Options {
+    return {
+      cwd: thread.cwd,
+      // Further repositories of a multi-repo thread are extra working folders.
+      additionalDirectories: thread.repos.slice(1).map((repo) => repo.cwd),
+      // Have Claude Code read the CLAUDE.md of those extra repositories too.
+      env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' },
+      // Load the same settings Claude Code itself would here, including your MCP servers and skills.
+      settingSources: ['user', 'project', 'local'],
+      pathToClaudeCodeExecutable: this.host.claudePath()
+    }
+  }
+
+  private setSkills(threadId: string, commands: { name: string; description: string; argumentHint: string; builtin?: boolean }[]): Skill[] {
+    const skills = commands
+      // Leave out Claude Code's internal commands and the ones that need its terminal UI.
+      .filter((command) => !command.name.startsWith('_') && !(command.builtin && this.terminalOnly.has(command.name)))
+      .map((command) => ({
+        name: command.name,
+        description: command.description,
+        argumentHint: command.argumentHint,
+        builtin: Boolean(command.builtin)
+      }))
+      // Your own, the project's and plugins' first; Claude Code's own after.
+      .sort((a, b) => Number(a.builtin) - Number(b.builtin) || a.name.localeCompare(b.name))
+    this.skills.set(threadId, skills)
+    this.host.emit({ type: 'skills', threadId, skills })
+    return skills
+  }
+
+  /** Reads skills, MCP servers and models from a live Claude Code process. */
+  private async readSession(thread: Thread, q: Query): Promise<Skill[]> {
+    const [servers, commands] = await Promise.all([q.mcpServerStatus(), q.supportedCommands()])
+    thread.mcp = servers.map(({ name, status, source, error }) => ({ name, status, source, error }))
+    this.host.touch(thread)
+    void this.refreshModels(q)
+    return this.setSkills(thread.id, commands)
+  }
+
+  /**
+   * What this thread's agent can use: its skills and the state of its MCP
+   * servers. Asks the running turn, or starts Claude Code just long enough to
+   * ask, which costs nothing.
+   */
+  refreshSession(thread: Thread): Promise<Skill[]> {
+    const pending = this.probes.get(thread.id)
+    if (pending) return pending
+    const work = (async (): Promise<Skill[]> => {
+      const running = this.runs.get(thread.id)?.query
+      if (running) return this.readSession(thread, running)
+      return this.withIdleSession(thread, 30_000, (q) => this.readSession(thread, q))
+    })()
+    this.probes.set(thread.id, work)
+    const done = (): void => void this.probes.delete(thread.id)
+    work.then(done, done)
+    return work.catch(() => this.skills.get(thread.id) ?? [])
+  }
+
+  /**
+   * Starts Claude Code for this thread without giving it a turn, so it can be
+   * asked things or left waiting for a browser sign-in. Costs nothing.
+   */
+  private async withIdleSession<T>(thread: Thread, timeoutMs: number, work: (q: Query) => Promise<T>): Promise<T> {
+    const { query } = await loadSdk()
+    const abort = new AbortController()
+    let release!: () => void
+    const hold = new Promise<void>((r) => (release = r))
+    async function* idle(): AsyncGenerator<SDKUserMessage> {
+      await hold
+    }
+    const q = query({ prompt: idle(), options: { ...this.options(thread), abortController: abort, persistSession: false } })
+    void (async () => {
+      try {
+        for await (const _ of q) void _
+      } catch {
+        // Ends when aborted below.
+      }
+    })()
+    const timer = setTimeout(() => abort.abort(), timeoutMs)
+    try {
+      return await work(q)
+    } finally {
+      clearTimeout(timer)
+      release()
+      abort.abort()
+    }
+  }
+
+  /**
+   * Signs in to an MCP server: Claude Code prepares the server's own sign-in,
+   * AIDE opens it in your browser, and Claude Code receives the answer and
+   * stores the credential where it keeps all of them. Resolves once the server
+   * is connected, you cancel, or five minutes pass.
+   */
+  async mcpLogin(thread: Thread, server: string): Promise<void> {
+    if (this.logins.has(thread.id)) throw new Error('A sign-in is already waiting in your browser. Finish or cancel it first.')
+    const cancel = new AbortController()
+    this.logins.set(thread.id, cancel)
+    try {
+      await this.withIdleSession(thread, 5 * 60_000 + 15_000, async (q) => {
+        // Not part of the SDK's published types yet, so check that it is there.
+        const session = q as Query & {
+          mcpAuthenticate?: (name: string) => Promise<{ authUrl?: string; requiresUserAction?: boolean }>
+        }
+        if (!session.mcpAuthenticate) {
+          throw new Error(`This version of Claude Code cannot sign in from here. Run "claude mcp login ${server}" in a terminal.`)
+        }
+        const started = await session.mcpAuthenticate(server)
+        if (started.authUrl) this.host.openExternal(started.authUrl)
+        const deadline = Date.now() + 5 * 60_000
+        while (Date.now() < deadline && !cancel.signal.aborted) {
+          await new Promise((r) => setTimeout(r, 1500))
+          const now = (await q.mcpServerStatus()).find((s) => s.name === server)?.status
+          if (now && now !== 'needs-auth' && now !== 'pending') break
+        }
+        await this.readSession(thread, q)
+      })
+    } finally {
+      this.logins.delete(thread.id)
+    }
+    // A turn that is running has its own connection to the server; have it pick up the new sign-in.
+    await this.runs.get(thread.id)?.query?.reconnectMcpServer(server).catch(() => undefined)
+    if (thread.mcp.find((s) => s.name === server)?.status === 'needs-auth') {
+      throw new Error(cancel.signal.aborted ? 'Sign-in cancelled.' : `The sign-in to ${server} was not completed.`)
+    }
+  }
+
+  cancelMcpLogin(threadId: string): void {
+    this.logins.get(threadId)?.abort()
+  }
+
+  /** The turn is over: record the state you will come back to. */
+  private async settle(thread: Thread, run: Run): Promise<void> {
+    // Close out tool calls that never reported back (stopped or crashed mid-call).
+    for (const item of run.tools.values()) {
+      if (!item.done) this.addItem(thread.id, { ...item, done: true })
+    }
+    if (run.stopRequested) this.notice(thread.id, 'Stopped.')
+    thread.run = run.errored ? 'error' : 'idle'
+    thread.activity = undefined
+    thread.pending = undefined
+    thread.updatedAt = Date.now()
+    await this.refreshFiles(thread)
+    this.host.emit({ type: 'stream', threadId: thread.id, text: '' })
+    // Messages you queued meanwhile go out now, unless you stopped the agent or it failed:
+    // then they wait for you, since they were written for a turn that did not finish.
+    if (!run.stopRequested && !run.errored && this.host.store.thread(thread.id) && this.startNext(thread)) return
+    thread.unread = true
+    this.host.touch(thread)
+    if (!run.stopRequested) {
+      this.host.notify(thread, run.errored ? 'Hit an error and stopped.' : 'Finished its turn. Your move.')
+    }
+    if (this.host.store.state.settings.autoRecap && !run.errored) void this.recap(thread)
+  }
+
+  /** Merges what git says changed with what the agent's edit tools touched. */
+  async refreshFiles(thread: Thread): Promise<void> {
+    for (const repo of thread.repos) {
+      // In a worktree git is the whole truth. In a shared folder other threads'
+      // changes show up too, so there keep only what this thread's tools touched.
+      if (!repo.isolated || !repo.baseSha) continue
+      try {
+        const changed = await git.changes(repo.cwd, repo.baseSha)
+        thread.files = [
+          ...thread.files.filter((file) => file.projectId !== repo.projectId),
+          ...changed.map((change) => ({ projectId: repo.projectId, path: change.path }))
+        ]
+      } catch {
+        // Keep the tool-derived list.
+      }
+    }
+  }
+
+  private trackFile(thread: Thread, filePath: unknown): void {
+    if (typeof filePath !== 'string' || !filePath) return
+    const abs = path.isAbsolute(filePath) ? filePath : path.join(thread.cwd, filePath)
+    // Find which of the thread's repositories the file lives in.
+    for (const repo of thread.repos) {
+      const rel = path.relative(repo.cwd, abs)
+      if (rel.startsWith('..') || path.isAbsolute(rel)) continue
+      const file = { projectId: repo.projectId, path: rel.replace(/\\/g, '/') }
+      if (!thread.files.some((f) => f.projectId === file.projectId && f.path === file.path)) thread.files.push(file)
+      return
+    }
+  }
+
+  private trackPlan(thread: Thread, toolUseId: string, name: string, input: Record<string, unknown>): void {
+    if (name === 'TodoWrite' && Array.isArray(input.todos)) {
+      thread.plan = (input.todos as { content: string; status: string; activeForm?: string }[]).map(
+        (t, i) => ({
+          id: String(i),
+          content: String(t.content ?? ''),
+          status: t.status === 'completed' || t.status === 'in_progress' ? t.status : 'pending',
+          activeForm: t.activeForm
+        })
+      )
+    } else if (name === 'TaskCreate') {
+      // The real task id arrives with the tool result; key by the call until then.
+      thread.plan.push({
+        id: toolUseId,
+        content: String(input.subject ?? ''),
+        status: 'pending',
+        activeForm: typeof input.activeForm === 'string' ? input.activeForm : undefined
+      })
+    } else if (name === 'TaskUpdate') {
+      const index = thread.plan.findIndex((p) => p.id === String(input.taskId))
+      if (index < 0) return
+      if (input.status === 'deleted') {
+        thread.plan.splice(index, 1)
+        return
+      }
+      const item = thread.plan[index]
+      if (typeof input.subject === 'string') item.content = input.subject
+      if (typeof input.activeForm === 'string') item.activeForm = input.activeForm
+      if (input.status === 'pending' || input.status === 'in_progress' || input.status === 'completed') {
+        item.status = input.status
+      }
+    }
+  }
+
+  private handle(thread: Thread, run: Run, message: SDKMessage): void {
+    switch (message.type) {
+      case 'system': {
+        if (message.subtype === 'commands_changed') {
+          this.setSkills(thread.id, message.commands)
+          break
+        }
+        if (message.subtype === 'local_command_output') {
+          // What a command such as /context printed.
+          if (message.content.trim()) {
+            this.addItem(thread.id, { id: randomUUID(), kind: 'assistant', text: message.content, ts: Date.now() })
+          }
+          break
+        }
+        if (message.subtype !== 'init') break
+        thread.sessionId = message.session_id
+        thread.activeModel = message.model
+
+        thread.mcp = message.mcp_servers.map(({ name, status, source }) => ({ name, status, source }))
+        for (const name of message.terminal_slash_commands ?? []) this.terminalOnly.add(name)
+        this.host.touch(thread)
+        if (run.query) {
+          void this.readSession(thread, run.query).catch(() => undefined)
+          // What Claude Code really applies, after model support and organisation limits.
+          // Not part of the SDK's published types yet, so treat it as optional.
+          const probe = run.query as Query & { getSettings?: () => Promise<{ applied?: { effort?: string | null } }> }
+          void probe
+            .getSettings?.()
+            .then((settings) => {
+              thread.activeEffort = settings.applied?.effort ?? undefined
+              this.host.touch(thread)
+            })
+            .catch(() => undefined)
+        }
+        break
+      }
+
+      case 'stream_event': {
+        if (message.parent_tool_use_id) break
+        const event = message.event as { type: string; delta?: { type: string; text?: string } }
+        if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+          run.stream += event.delta.text ?? ''
+          run.streamTimer ??= setTimeout(() => {
+            run.streamTimer = undefined
+            this.host.emit({ type: 'stream', threadId: thread.id, text: run.stream })
+          }, 60)
+        }
+        break
+      }
+
+      case 'assistant': {
+        const blocks = (message.message.content ?? []) as {
+          type: string
+          text?: string
+          id?: string
+          name?: string
+          input?: Record<string, unknown>
+        }[]
+        const top = !message.parent_tool_use_id
+        let changed = false
+        for (const block of blocks) {
+          if (block.type === 'text' && block.text?.trim() && top) {
+            run.stream = ''
+            clearTimeout(run.streamTimer)
+            run.streamTimer = undefined
+            this.host.emit({ type: 'stream', threadId: thread.id, text: '' })
+            this.addItem(thread.id, { id: randomUUID(), kind: 'assistant', text: block.text, ts: Date.now() })
+            thread.activity = 'Thinking…'
+            changed = true
+          } else if (block.type === 'tool_use' && block.id && block.name) {
+            const input = block.input ?? {}
+            if (isFileEditTool(block.name)) this.trackFile(thread, input.file_path ?? input.notebook_path)
+            if (top) {
+              this.trackPlan(thread, block.id, block.name, input)
+              const item: Extract<Item, { kind: 'tool' }> = {
+                id: block.id,
+                kind: 'tool',
+                name: block.name,
+                input,
+                done: false,
+                ts: Date.now()
+              }
+              run.tools.set(block.id, item)
+              this.addItem(thread.id, item)
+              const current = thread.plan.find((p) => p.status === 'in_progress')
+              thread.activity = current?.activeForm || describeTool(block.name, input)
+            }
+            changed = true
+          }
+        }
+        if (changed) this.host.touch(thread)
+        break
+      }
+
+      case 'user': {
+        const content = message.message.content
+        if (!Array.isArray(content)) break
+        for (const block of content as {
+          type: string
+          tool_use_id?: string
+          content?: unknown
+          is_error?: boolean
+        }[]) {
+          if (block.type !== 'tool_result' || !block.tool_use_id) continue
+          const item = run.tools.get(block.tool_use_id)
+          if (!item) continue
+          item.done = true
+          item.isError = Boolean(block.is_error)
+          item.result = clip(toolResultText(block.content), 20_000)
+          this.addItem(thread.id, item)
+          // A pull request the agent opened itself belongs to this thread.
+          if (!item.isError && OPENS_PR.test(`${item.name} ${String(item.input.command ?? '')}`)) {
+            const opened = findPrUrls(item.result).filter((url) => !thread.prs.includes(url))
+            if (opened.length) {
+              thread.prs.push(...opened)
+              this.host.touch(thread)
+            }
+          }
+          if (item.name === 'TaskCreate') {
+            const created = (message.tool_use_result as { task?: { id?: string } } | undefined)?.task?.id
+            const planItem = thread.plan.find((p) => p.id === item.id)
+            if (created && planItem) {
+              planItem.id = String(created)
+              this.host.touch(thread)
+            }
+          }
+        }
+        break
+      }
+
+      case 'result': {
+        if (message.total_cost_usd > thread.costUsd) thread.costUsd = message.total_cost_usd
+        if (message.subtype !== 'success' && !run.stopRequested) {
+          run.errored = true
+          const why = message.errors?.join('\n') || message.subtype.replace(/_/g, ' ')
+          thread.lastError = why
+          this.notice(thread.id, why, 'error')
+        } else if (message.subtype === 'success' && message.is_error && !run.stopRequested) {
+          // e.g. not logged in, or the API rejected the request.
+          run.errored = true
+          thread.lastError = message.result
+          this.notice(thread.id, message.result, 'error')
+        }
+        break
+      }
+    }
+  }
+
+  /** Learns which models this account can use, from the running session, about once a day. */
+  private async refreshModels(q: Query): Promise<void> {
+    const state = this.host.store.state
+    const complete = state.models.length > 0 && state.models.every((m) => m.efforts)
+    if (complete && Date.now() - this.modelsAt < 24 * 3600 * 1000) return
+    this.modelsAt = Date.now()
+    try {
+      const models = await q.supportedModels()
+      if (!models?.length) return
+      state.models = models.map((m) => ({
+        value: m.value,
+        label: m.displayName,
+        description: m.description,
+        efforts: m.supportedEffortLevels ?? []
+      }))
+      this.host.store.save()
+      this.host.emit({ type: 'models', models: state.models })
+    } catch {
+      this.modelsAt = 0 // Try again on the next turn.
+    }
+  }
+
+  /**
+   * Puts a request in front of you and waits for the answer; the thread
+   * "needs you" meanwhile. Requests queue up so you answer one at a time.
+   */
+  private ask(
+    thread: Thread,
+    run: Run,
+    request: PendingRequest,
+    signal: AbortSignal,
+    notification: string
+  ): Promise<RequestResponse> {
+    const ask = async (): Promise<RequestResponse> => {
+      if (run.stopRequested || signal.aborted) return { allow: false, message: 'Stopped by the user.' }
+      thread.pending = request
+      thread.run = 'blocked'
+      thread.unread = true
+      thread.updatedAt = Date.now()
+      this.host.touch(thread)
+      this.host.notify(thread, notification)
+
+      const response = await new Promise<RequestResponse>((resolve) => {
+        run.resolvers.set(request.id, resolve)
+        signal.addEventListener('abort', () => resolve({ allow: false }), { once: true })
+      })
+      run.resolvers.delete(request.id)
+      thread.pending = undefined
+      thread.run = 'working'
+      thread.unread = false
+      this.host.touch(thread)
+      return response
+    }
+    const next = run.gate.then(ask, ask)
+    run.gate = next.catch(() => undefined)
+    return next
+  }
+
+  /** Turns a tool permission check into a "needs you" state on the thread. */
+  private permissionHandler(thread: Thread, run: Run): CanUseTool {
+    return async (toolName, input, options): Promise<PermissionResult> => {
+        const request: PendingRequest = {
+          id: randomUUID(),
+          kind: toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : 'permission',
+          toolName,
+          input,
+          title: options.title,
+          canAlways: Boolean(options.suggestions?.length)
+        }
+        const response = await this.ask(
+          thread,
+          run,
+          request,
+          options.signal,
+          request.kind === 'question'
+            ? 'Has a question for you.'
+            : request.kind === 'plan'
+              ? 'Has a plan ready for your review.'
+              : `Needs permission: ${describeTool(toolName, input)}`
+        )
+
+        if (!response.allow) {
+          return { behavior: 'deny', message: response.message || 'The user declined this action.' }
+        }
+        if (request.kind === 'question') {
+          return { behavior: 'allow', updatedInput: { ...input, answers: response.answers ?? {} } }
+        }
+        if (request.kind === 'plan') {
+          thread.permissionMode = 'acceptEdits'
+          this.host.touch(thread)
+          void run.query?.setPermissionMode('acceptEdits').catch(() => undefined)
+        }
+        return {
+          behavior: 'allow',
+          updatedInput: input,
+          updatedPermissions: response.always ? options.suggestions : undefined
+        }
+    }
+  }
+
+  /**
+   * Writes the "where was I?" note for a thread: what happened and what comes
+   * next, so re-entering the thread does not mean re-reading the conversation.
+   */
+  async recap(thread: Thread): Promise<void> {
+    const items = this.host.store.loadTranscript(thread.id).slice(-40)
+    if (!items.length) return
+    thread.recapPending = true
+    this.host.touch(thread)
+
+    const lastAssistant = [...items].reverse().find((i) => i.kind === 'assistant')
+    let summary = lastAssistant?.kind === 'assistant' ? clip(lastAssistant.text.replace(/\s+/g, ' '), 280) : ''
+    let next = ''
+    let title: string | undefined
+
+    try {
+      const { query } = await loadSdk()
+      const activity = items
+        .map((i) => {
+          if (i.kind === 'user') return `DEVELOPER: ${clip(i.text, 1200)}`
+          if (i.kind === 'assistant') return `AGENT: ${clip(i.text, 1500)}`
+          if (i.kind === 'tool') return `TOOL: ${describeTool(i.name, i.input)}${i.isError ? ' (failed)' : ''}`
+          return `NOTE: ${clip(i.text, 300)}`
+        })
+        .join('\n')
+      const plan = thread.plan.length
+        ? thread.plan.map((p) => `- [${p.status}] ${p.content}`).join('\n')
+        : '(no explicit plan)'
+      const prompt = [
+        `Goal of this work thread:\n${clip(thread.goal, 1500)}`,
+        `Plan:\n${plan}`,
+        `Files changed: ${thread.files.slice(0, 30).map((f) => f.path).join(', ') || '(none)'}`,
+        `Recent activity, oldest first:\n${activity}`,
+        'Write the re-entry note as JSON.'
+      ].join('\n\n')
+
+      const q = query({
+        prompt,
+        options: {
+          model: 'haiku',
+          maxTurns: 1,
+          tools: [],
+          settingSources: [],
+          persistSession: false,
+          permissionMode: 'dontAsk',
+          cwd: os.tmpdir(),
+          pathToClaudeCodeExecutable: this.host.claudePath(),
+          systemPrompt:
+            'You write re-entry notes for a developer who runs several AI coding threads at once and has ' +
+            'forgotten this one. Reply with ONLY a JSON object, no code fence: ' +
+            '{"title": string, "summary": string, "next": string}. ' +
+            '"title": at most 6 words naming the task. ' +
+            '"summary": at most 2 sentences on what has been done and the current state. ' +
+            '"next": 1 sentence with the single next action, saying whether it is the developer\'s move or the agent\'s. ' +
+            'Be concrete: name files, decisions and open questions. Never invent work that is not in the activity.'
+        }
+      })
+      let text = ''
+      for await (const message of q) {
+        if (message.type === 'result' && message.subtype === 'success' && !message.is_error) text = message.result
+      }
+      const json = text.match(/\{[\s\S]*\}/)
+      if (json) {
+        const parsed = JSON.parse(json[0]) as { title?: string; summary?: string; next?: string }
+        if (parsed.summary) summary = String(parsed.summary)
+        if (parsed.next) next = String(parsed.next)
+        if (parsed.title) {
+          // The ticket key is shown next to the title already.
+          const bare = thread.ticket
+            ? String(parsed.title).replace(new RegExp(`^${thread.ticket}[\\s:.\\-–—]*`, 'i'), '')
+            : String(parsed.title)
+          title = clip(bare || String(parsed.title), 60)
+        }
+      }
+    } catch {
+      // Fall back to the agent's last words.
+    }
+
+    thread.recapPending = false
+    if (summary) thread.recap = { summary, next, updatedAt: Date.now() }
+    if (title && !thread.titleEdited) thread.title = title
+    this.host.touch(thread)
+  }
+}

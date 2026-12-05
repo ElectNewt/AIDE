@@ -1,0 +1,319 @@
+import { create } from 'zustand'
+import type { AideEvent, Api, Item, ModelOption, Project, Settings, Skill, Thread, ThreadFile } from '../../shared/types'
+import { disposeTerminal, routeTerminal } from './terminals'
+
+declare global {
+  interface Window {
+    aide: {
+      invoke(method: string, ...args: unknown[]): Promise<unknown>
+      onEvent(callback: (event: AideEvent) => void): () => void
+      platform: string
+    }
+  }
+}
+
+/** Typed calls into the main process. */
+export const api = new Proxy({} as Api, {
+  get:
+    (_target, method: string) =>
+    (...args: unknown[]) =>
+      window.aide.invoke(method, ...args)
+})
+
+export const isMac = window.aide.platform === 'darwin'
+
+export type Dialog = 'new-thread' | 'switcher' | 'settings' | 'park' | 'delete' | 'ship' | null
+
+interface UiState {
+  ready: boolean
+  projects: Project[]
+  threads: Record<string, Thread>
+  settings: Settings
+  /** Models this account can use, learned from the first agent run. */
+  models: ModelOption[]
+  items: Record<string, Item[]>
+  stream: Record<string, string>
+  /** What each thread's agent can run as "/name". */
+  skills: Record<string, Skill[]>
+  /** What you were typing in each thread, kept while you are elsewhere. */
+  drafts: Record<string, string>
+  /** A message to scroll to and highlight, after jumping to it from search. */
+  focusItem: { threadId: string; itemId: string } | null
+  /** The thread that has your focus: the only one on screen, or the active pane of the split. */
+  selectedId: string | null
+  /** Two threads side by side, left then right. One of them is `selectedId`. */
+  split: [string, string] | null
+  /** Threads whose terminal panel is open. */
+  terminals: Record<string, boolean>
+  /** Whether the context panel on the right is shown. */
+  showContext: boolean
+  /** Shown when you return to a thread after a while: how long you were away. */
+  reentry: { threadId: string; awayMs: number } | null
+  dialog: Dialog
+  /** File open in the diff viewer, and the thread it belongs to. */
+  openFile: (ThreadFile & { threadId: string }) | null
+  error: string | null
+
+  init(): Promise<void>
+  /** Shows a thread; in a split it replaces the pane that has your focus. */
+  select(id: string | null, itemId?: string): void
+  /** Opens a thread next to the one on screen. */
+  openBeside(id: string): void
+  /** Moves your focus to a thread that is already on screen. */
+  focusPane(id: string): void
+  /** Closes one pane of the split; the other fills the window. */
+  closePane(id: string): void
+  toggleSplit(): void
+  toggleTerminal(threadId: string): void
+  setShowContext(show: boolean): void
+  setDraft(threadId: string, text: string): void
+  clearFocusItem(): void
+  setDialog(dialog: Dialog): void
+  setOpenFile(file: ThreadFile | null): void
+  dismissReentry(): void
+  setError(error: string | null): void
+}
+
+const REENTRY_AFTER_MS = 5 * 60 * 1000
+
+/** The threads on screen, the one with your focus first. */
+let initialised = false
+
+function onScreen(state: Pick<UiState, 'selectedId' | 'split'>): string[] {
+  return [...new Set([state.selectedId, ...(state.split ?? [])].filter((id): id is string => Boolean(id)))]
+}
+
+/** Tells the main process what is on screen, so it marks it seen and does not notify about it. */
+function syncVisible(state: Pick<UiState, 'selectedId' | 'split'>): void {
+  void api.setVisible(onScreen(state)).catch(() => undefined)
+}
+
+/** When each thread's skills and MCP servers were last read, so switching back and forth does not re-read them. */
+const probedAt = new Map<string, number>()
+
+export const useStore = create<UiState>((set, get) => ({
+  ready: false,
+  projects: [],
+  threads: {},
+  settings: {
+    autoRecap: true,
+    notifications: true,
+    editorCommand: 'code',
+    defaultPermissionMode: 'acceptEdits',
+    defaultModel: '',
+    defaultEffort: '',
+    terminalShell: '',
+    branchPrefix: 'aide/',
+    jira: { enabled: false, baseUrl: '', auth: 'cloud', email: '', hasToken: false },
+    github: { enabled: false, hasToken: false }
+  },
+  models: [],
+  items: {},
+  stream: {},
+  skills: {},
+  drafts: {},
+  focusItem: null,
+  selectedId: null,
+  split: null,
+  terminals: {},
+  showContext: localStorage.getItem('aide.context') !== 'hidden',
+  reentry: null,
+  dialog: null,
+  openFile: null,
+  error: null,
+
+  async init() {
+    // Once only: a second subscription would deliver every event twice.
+    if (initialised) return
+    initialised = true
+    const state = await api.getState()
+    set({
+      ready: true,
+      projects: state.projects,
+      settings: state.settings,
+      models: state.models,
+      threads: Object.fromEntries(state.threads.map((t) => [t.id, t]))
+    })
+    window.aide.onEvent((event) => {
+      switch (event.type) {
+        case 'thread': {
+          set((s) => ({ threads: { ...s.threads, [event.thread.id]: event.thread } }))
+          // Looking straight at it counts as having seen it.
+          if (onScreen(get()).includes(event.thread.id) && event.thread.unread && event.thread.run !== 'blocked' && document.hasFocus()) {
+            syncVisible(get())
+          }
+          break
+        }
+        case 'term-data':
+        case 'term-exit':
+          routeTerminal(event)
+          break
+        case 'thread-removed':
+          set((s) => {
+            const threads = { ...s.threads }
+            delete threads[event.id]
+            // In a split, the remaining pane takes over.
+            const stays = s.split?.includes(event.id) ? s.split.find((id) => id !== event.id) ?? null : undefined
+            return {
+              threads,
+              split: stays === undefined ? s.split : null,
+              selectedId: stays !== undefined ? stays : s.selectedId === event.id ? null : s.selectedId,
+              openFile: s.openFile?.threadId === event.id ? null : s.openFile
+            }
+          })
+          disposeTerminal(event.id)
+          syncVisible(get())
+          break
+        case 'projects':
+          set({ projects: event.projects })
+          break
+        case 'settings':
+          set({ settings: event.settings })
+          break
+        case 'models':
+          set({ models: event.models })
+          break
+        case 'skills':
+          set((s) => ({ skills: { ...s.skills, [event.threadId]: event.skills } }))
+          break
+        case 'item':
+          set((s) => {
+            const list = s.items[event.threadId]
+            if (!list) return s // Not loaded yet; the transcript fetch will include it.
+            const index = list.findIndex((i) => i.id === event.item.id)
+            const next = index >= 0 ? list.map((i, n) => (n === index ? event.item : i)) : [...list, event.item]
+            return { items: { ...s.items, [event.threadId]: next } }
+          })
+          break
+        case 'stream':
+          set((s) => ({ stream: { ...s.stream, [event.threadId]: event.text } }))
+          break
+        case 'focus-thread':
+          get().select(event.id)
+          break
+      }
+    })
+    window.addEventListener('focus', () => {
+      const state = get()
+      if (onScreen(state).some((id) => state.threads[id]?.unread)) syncVisible(state)
+    })
+  },
+
+  select(id, itemId) {
+    const { threads, items, selectedId, split, openFile } = get()
+    const focusItem = id && itemId ? { threadId: id, itemId } : null
+    // Arriving at a message means showing the conversation, not a diff that happens to be open there.
+    const keepFile = openFile && !(focusItem && openFile.threadId === id) ? openFile : null
+    if (id && (id === selectedId || split?.includes(id))) {
+      // Already on screen: just move there.
+      set({ selectedId: id, dialog: null, focusItem, openFile: keepFile })
+      syncVisible(get())
+      return
+    }
+    const thread = id ? threads[id] : undefined
+    const awayMs = thread ? Date.now() - thread.lastViewedAt : 0
+    set({
+      selectedId: thread ? id : null,
+      // In a split, the new thread takes the place of the pane you were in.
+      split: thread && id && split ? (split.map((pane) => (pane === selectedId ? id : pane)) as [string, string]) : null,
+      dialog: null,
+      openFile: keepFile && thread && keepFile.threadId !== selectedId ? keepFile : null,
+      focusItem: thread ? focusItem : null,
+      reentry: thread && awayMs > REENTRY_AFTER_MS && thread.recap ? { threadId: thread.id, awayMs } : null
+    })
+    syncVisible(get())
+    // Learn the thread's skills and the state of its MCP servers; a running turn reports them itself.
+    if (thread && thread.run === 'idle' && Date.now() - (probedAt.get(thread.id) ?? 0) > 60_000) {
+      probedAt.set(thread.id, Date.now())
+      void api.refreshSession(thread.id).catch(() => undefined)
+    }
+    if (thread && !items[thread.id]) {
+      void api.getTranscript(thread.id).then((list) => set((s) => ({ items: { ...s.items, [thread.id]: list } })))
+    }
+  },
+
+  openBeside(id) {
+    const { selectedId, split, threads, select } = get()
+    if (!threads[id]) return
+    if (!selectedId || id === selectedId || split?.includes(id)) return select(id)
+    if (split) {
+      // Already two on screen: the new one takes the pane you are not in.
+      set({ selectedId: split[0] === selectedId ? split[1] : split[0] })
+      return select(id)
+    }
+    // Select it first so it loads like any thread, then put the two side by side.
+    select(id)
+    set({ split: [selectedId, id] })
+    syncVisible(get())
+  },
+
+  focusPane(id) {
+    const { selectedId, split } = get()
+    if (id === selectedId || !split?.includes(id)) return
+    set({ selectedId: id })
+    syncVisible(get())
+  },
+
+  closePane(id) {
+    const { split, openFile } = get()
+    if (!split?.includes(id)) return
+    const stays = split[0] === id ? split[1] : split[0]
+    set({ split: null, selectedId: stays, openFile: openFile?.threadId === id ? null : openFile })
+    syncVisible(get())
+  },
+
+  toggleSplit() {
+    const { split, selectedId, threads, closePane, openBeside } = get()
+    if (split) {
+      // Keep the pane you are in.
+      closePane(split[0] === selectedId ? split[1] : split[0])
+      return
+    }
+    if (!selectedId) return
+    const other = Object.values(threads)
+      .filter((t) => t.id !== selectedId && t.state !== 'done')
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    if (other) openBeside(other.id)
+    else set({ error: 'There is no other open thread to put beside this one.' })
+  },
+
+  toggleTerminal(threadId) {
+    set((s) => ({ terminals: { ...s.terminals, [threadId]: !s.terminals[threadId] } }))
+  },
+
+  setShowContext(showContext) {
+    localStorage.setItem('aide.context', showContext ? 'shown' : 'hidden')
+    set({ showContext })
+  },
+
+  setDraft(threadId, text) {
+    set((s) => ({ drafts: { ...s.drafts, [threadId]: text } }))
+  },
+  clearFocusItem() {
+    set({ focusItem: null })
+  },
+  setDialog(dialog) {
+    set({ dialog })
+  },
+  setOpenFile(file) {
+    const { selectedId } = get()
+    set({ openFile: file && selectedId ? { ...file, threadId: selectedId } : null })
+  },
+  dismissReentry() {
+    set({ reentry: null })
+  },
+  setError(error) {
+    set({ error })
+  }
+}))
+
+/** Runs an API call and surfaces a failure in the UI instead of losing it. */
+export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
+  try {
+    return await work
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    useStore.getState().setError(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    return undefined
+  }
+}

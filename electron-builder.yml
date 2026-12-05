@@ -1,0 +1,21 @@
+appId: dev.aide.app
+productName: AIDE
+directories:
+  output: dist
+files:
+  - out/**
+  - package.json
+# The Agent SDK runs a native Claude Code binary, which cannot be executed from
+# inside the app archive, so it is shipped unpacked next to it.
+asarUnpack:
+  - node_modules/@anthropic-ai/claude-agent-sdk-*/**
+  # The terminal's native module and its helper programs.
+  - node_modules/node-pty/**
+win:
+  target: nsis
+mac:
+  target: dmg
+  category: public.app-category.developer-tools
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
