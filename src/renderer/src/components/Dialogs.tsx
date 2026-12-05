@@ -39,7 +39,7 @@ function ModeOptions(): React.JSX.Element {
       <option value="acceptEdits">Edit files, ask before commands</option>
       <option value="default">Ask before edits and commands</option>
       <option value="plan">Only plan, change nothing</option>
-      <option value="bypassPermissions">Do anything without asking</option>
+      <option value="bypassPermissions">Allow all, never ask</option>
     </>
   )
 }

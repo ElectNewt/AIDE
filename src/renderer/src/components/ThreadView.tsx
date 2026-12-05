@@ -15,7 +15,7 @@ const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'acceptEdits', label: 'Edits allowed', hint: 'Edits files freely, asks before running commands' },
   { value: 'default', label: 'Ask first', hint: 'Asks before edits and commands' },
   { value: 'plan', label: 'Plan only', hint: 'Researches and proposes a plan; changes nothing' },
-  { value: 'bypassPermissions', label: 'No prompts', hint: 'Never asks. Only for work you fully trust' }
+  { value: 'bypassPermissions', label: 'Allow all', hint: 'Allows everything and never asks. Only for work you fully trust' }
 ]
 
 const Prose = memo(function Prose({ text }: { text: string }) {
