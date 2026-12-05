@@ -40,6 +40,11 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   again. The command to open the same session in Claude Code (`claude --resume …`) is one click away.
 - **Only this thread's things.** The side panel shows the thread's ticket, then each project with the
   repositories this thread uses: branch, pull request and only the files this thread changed.
+- **Leave it for another day.** Threads, their conversation, plan, summary and worktrees stay on disk until
+  you delete them, and so does what you typed and did not send. An agent that was running when you closed
+  the app carries on with your next message. Claude Code clears its own sessions after a while; a thread
+  whose session is gone starts a new one from what AIDE kept (the task, the summary, the plan and the end
+  of the conversation) and says so in the thread.
 - **Overlap alarm.** If two live threads change the same file, both are flagged, so you do not end up with
   two agents fixing the same bug in different ways.
 - **A load meter, not a limit.** It shows how many threads you have open and Weinberg's estimate of what

@@ -241,6 +241,11 @@ export class AgentManager {
     }
     this.runs.set(thread.id, run)
     const stderr: string[] = []
+    // Claude Code keeps a session only so long. One it no longer has cannot be resumed.
+    let lost = false
+    const sessionLost = (why?: string): boolean => Boolean(thread.sessionId) && /No conversation found with session ID/i.test(why ?? '')
+    // A command has to stand alone; what was kept then goes with the next message.
+    const carried = thread.carryOver && !text.startsWith('/') ? this.handover(thread) : ''
 
     try {
       const { query } = await loadSdk()
@@ -250,7 +255,7 @@ export class AgentManager {
       async function* input(): AsyncGenerator<SDKUserMessage> {
         yield {
           type: 'user',
-          message: { role: 'user', content: text },
+          message: { role: 'user', content: carried + text },
           parent_tool_use_id: null
         } as SDKUserMessage
         await turnDone
@@ -298,8 +303,13 @@ export class AgentManager {
       const q = query({ prompt: input(), options })
       run.query = q
       for await (const message of q) {
+        if (message.type === 'result' && message.subtype !== 'success' && sessionLost(message.errors?.join('\n'))) {
+          lost = true
+          continue
+        }
         this.handle(thread, run, message)
         if (message.type === 'result') {
+          if (carried && message.subtype === 'success' && !message.is_error) thread.carryOver = undefined
           // While the session is still there to ask: how full its context is now.
           await Promise.race([this.readContext(thread, q), new Promise((r) => setTimeout(r, 2500))])
           release()
@@ -308,10 +318,11 @@ export class AgentManager {
         }
       }
     } catch (err) {
-      if (!run.stopRequested && !run.abort.signal.aborted) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (lost || sessionLost(message)) lost = true
+      else if (!run.stopRequested && !run.abort.signal.aborted) {
         run.errored = true
         const detail = stderr.join('').trim().split('\n').slice(-6).join('\n')
-        const message = err instanceof Error ? err.message : String(err)
         thread.lastError = message
         this.notice(thread.id, detail ? `${message}\n${detail}` : message, 'error')
       }
@@ -319,8 +330,61 @@ export class AgentManager {
       release()
       clearTimeout(run.streamTimer)
       this.runs.delete(thread.id)
-      await this.settle(thread, run)
+      if (lost && !run.stopRequested) {
+        // Nothing was sent yet. Start a new session and give it what this thread kept.
+        thread.sessionId = undefined
+        thread.carryOver = true
+        thread.context = undefined
+        this.notice(
+          thread.id,
+          'Claude Code no longer has this thread\'s earlier session; it clears sessions that were not touched for a long time. The agent starts a new one from what AIDE kept: the task, the summary, the plan and the end of the conversation.'
+        )
+        this.host.touch(thread)
+        void this.runTurn(thread, text)
+      } else await this.settle(thread, run)
     }
+  }
+
+  /**
+   * What a new session needs to carry on a thread whose earlier session is gone, from what AIDE itself
+   * kept. It goes in front of your next message, once.
+   */
+  private handover(thread: Thread): string {
+    const clip = (value: string, max: number): string => (value.length > max ? value.slice(0, max).trimEnd() + ' …' : value)
+    const items = this.host.store.loadTranscript(thread.id)
+    // The message being sent now is already in the transcript; it follows this text anyway.
+    while (items.length && (items[items.length - 1].kind === 'user' || items[items.length - 1].kind === 'notice')) items.pop()
+    const lines: string[] = []
+    let room = 24_000
+    for (let i = items.length - 1; i >= 0 && room > 0; i--) {
+      const item = items[i]
+      let line = ''
+      if (item.kind === 'user') line = `Developer: ${clip(item.text, 3000)}`
+      else if (item.kind === 'assistant') line = `You: ${clip(item.text, 3000)}`
+      else if (item.kind === 'tool') {
+        const input = item.input ?? {}
+        const what = input.file_path ?? input.path ?? input.command ?? input.pattern ?? input.url ?? input.description ?? ''
+        line = `(you used ${item.name}${typeof what === 'string' && what ? ': ' + clip(what, 160) : ''}${item.isError ? ', which failed' : ''})`
+      }
+      if (!line) continue
+      lines.unshift(line)
+      room -= line.length
+    }
+    const parts = [
+      'A note from AIDE, the app this session runs in, not from the developer: this task was already under way in an earlier session, and that session\'s memory is no longer available. Below is what was kept of it. Files may have changed since, so check the code and its git state before you rely on any of it, then carry on with the developer\'s message at the end.',
+      `The task as it was first given:\n${clip(thread.goal, 4000)}`
+    ]
+    if (thread.recap?.summary) parts.push(`Where it stood after the last turn:\n${thread.recap.summary}${thread.recap.next ? `\nNext step noted then: ${thread.recap.next}` : ''}`)
+    if (thread.note.trim()) parts.push(`The developer's own note on this task:\n${clip(thread.note.trim(), 2000)}`)
+    if (thread.plan.length) {
+      parts.push('The plan at the time:\n' + thread.plan.map((step) => `- [${step.status === 'completed' ? 'x' : step.status === 'in_progress' ? '~' : ' '}] ${step.content}`).join('\n'))
+    }
+    if (thread.files.length) {
+      parts.push('Files this task had changed:\n' + thread.files.slice(0, 80).map((file) => `- ${file.path}`).join('\n'))
+    }
+    if (lines.length) parts.push(`The end of the earlier conversation${lines.length < items.length ? ' (the older part is left out)' : ''}:\n${lines.join('\n')}`)
+    parts.push('The developer\'s message now:\n')
+    return parts.join('\n\n')
   }
 
   /** The repositories of the thread's projects it has not picked up yet. */

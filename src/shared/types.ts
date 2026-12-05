@@ -227,6 +227,8 @@ export interface Thread {
   state: ThreadState
   unread: boolean
   sessionId?: string
+  /** The agent's earlier session is gone: its next message starts with what AIDE kept of the thread. */
+  carryOver?: boolean
   /** Where the agent starts: the thread's only repository, or the folder that holds all of them. */
   cwd: string
   repos: ThreadRepo[]

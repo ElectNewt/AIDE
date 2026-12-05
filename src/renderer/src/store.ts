@@ -123,6 +123,30 @@ interface UiState {
 
 const REENTRY_AFTER_MS = 5 * 60 * 1000
 
+/** What you typed and did not send, per thread and for the new-thread page. Kept across restarts. */
+const DRAFTS = 'aide.drafts'
+function savedDrafts(): Record<string, string> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DRAFTS) ?? '{}') as unknown
+    return saved && typeof saved === 'object' ? (saved as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+let draftTimer: ReturnType<typeof setTimeout> | undefined
+function keepDrafts(): void {
+  clearTimeout(draftTimer)
+  draftTimer = undefined
+  const { drafts, threads } = useStore.getState()
+  // Text for a thread that was deleted goes with it. Before the threads have loaded, nothing is dropped.
+  const live = new Set(Object.keys(threads))
+  const kept = Object.entries(drafts).filter(([id, text]) => text.trim() && (!live.size || live.has(id) || !/^[0-9a-f-]{36}$/.test(id)))
+  if (kept.length) localStorage.setItem(DRAFTS, JSON.stringify(Object.fromEntries(kept)))
+  else localStorage.removeItem(DRAFTS)
+}
+// Closing the window must not cost the last few keystrokes.
+window.addEventListener('pagehide', keepDrafts)
+
 /** The threads on screen, the one with your focus first. */
 let initialised = false
 
@@ -166,7 +190,7 @@ export const useStore = create<UiState>((set, get) => ({
   items: {},
   stream: {},
   skills: {},
-  drafts: {},
+  drafts: savedDrafts(),
   focusItem: null,
   selectedId: null,
   split: null,
@@ -376,6 +400,7 @@ export const useStore = create<UiState>((set, get) => ({
 
   setDraft(threadId, text) {
     set((s) => ({ drafts: { ...s.drafts, [threadId]: text } }))
+    draftTimer ??= setTimeout(keepDrafts, 400)
   },
   clearFocusItem() {
     set({ focusItem: null })
