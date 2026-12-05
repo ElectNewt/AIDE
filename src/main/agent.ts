@@ -198,7 +198,8 @@ export class AgentManager {
         model: thread.model || undefined,
         effort: thread.effort || undefined,
         permissionMode: thread.permissionMode,
-        allowDangerouslySkipPermissions: thread.permissionMode === 'bypassPermissions',
+        // Always on, so "Allow all" can also be switched on while a turn is running. It skips nothing by itself.
+        allowDangerouslySkipPermissions: true,
         includePartialMessages: true,
         systemPrompt: { type: 'preset', preset: 'claude_code', append: this.briefing(thread) },
         canUseTool: this.permissionHandler(thread, run),
@@ -277,6 +278,17 @@ export class AgentManager {
   /** Switches the model, also for a turn that is already running. */
   setModel(threadId: string, model: string): void {
     void this.runs.get(threadId)?.query?.setModel(model || undefined).catch(() => undefined)
+  }
+
+  /** Applies the thread's permission mode to a turn that is already running. */
+  setPermissionMode(thread: Thread): void {
+    const run = this.runs.get(thread.id)
+    if (!run) return
+    void run.query?.setPermissionMode(thread.permissionMode).catch(() => undefined)
+    // Switching to "Allow all" also answers the permission request that is waiting right now.
+    if (thread.permissionMode === 'bypassPermissions' && thread.pending?.kind === 'permission') {
+      run.resolvers.get(thread.pending.id)?.({ allow: true })
+    }
   }
 
   /** Changes how hard the model thinks, also for a turn that is already running. */
@@ -692,6 +704,8 @@ export class AgentManager {
   ): Promise<RequestResponse> {
     const ask = async (): Promise<RequestResponse> => {
       if (run.stopRequested || signal.aborted) return { allow: false, message: 'Stopped by the user.' }
+      // "Allow all" means no permission prompt reaches you, whatever the engine still asks about.
+      if (request.kind === 'permission' && thread.permissionMode === 'bypassPermissions') return { allow: true }
       thread.pending = request
       thread.run = 'blocked'
       thread.unread = true

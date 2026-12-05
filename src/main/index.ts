@@ -285,7 +285,9 @@ const api: Api = {
       patch.permissionMode === 'plan' ||
       patch.permissionMode === 'bypassPermissions'
     ) {
+      const changed = patch.permissionMode !== thread.permissionMode
       thread.permissionMode = patch.permissionMode
+      if (changed) agents.setPermissionMode(thread)
     }
     if (typeof patch.model === 'string' && patch.model !== thread.model) {
       thread.model = patch.model.slice(0, 100)
