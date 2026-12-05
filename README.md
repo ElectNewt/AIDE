@@ -135,6 +135,9 @@ npm run dist:mac   # on macOS   -> dist/*.dmg
 Each installer has to be built on its own operating system, because the bundled Claude Code binary is
 platform-specific.
 
+The app's icon is drawn in `build/icon.svg`, and bolder for small sizes in `build/icon-small.svg`. After
+changing either, `npm run icons` writes the Windows and macOS icon files next to them.
+
 ## Keyboard
 
 | Shortcut (Ctrl, or ⌘ on macOS) | Action |

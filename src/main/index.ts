@@ -56,6 +56,8 @@ function notify(thread: Thread, body: string): void {
     emit({ type: 'focus-thread', id: thread.id })
   })
   notification.show()
+  // Showing one is when Electron makes that shortcut.
+  setTimeout(ownDevShortcut, 3000).unref()
 }
 
 /**
@@ -1100,6 +1102,38 @@ const api: Api = {
   }
 }
 
+const APP_ID = 'dev.aide.app'
+
+/** While developing there is no packaged app for the window to take its icon from. */
+const devIcon = app.isPackaged
+  ? undefined
+  : path.join(__dirname, '../../build', process.platform === 'win32' ? 'icon.ico' : process.platform === 'darwin' ? 'icon-mac.png' : 'icon.png')
+
+/**
+ * Windows takes the icon for the taskbar and for notifications from the Start Menu shortcut that carries
+ * the app's id. An installed AIDE has its own; while developing, Electron makes one so that notifications
+ * work, with Electron's icon. Give that one this app's icon.
+ */
+function ownDevShortcut(): void {
+  if (!devIcon || process.platform !== 'win32') return
+  try {
+    const dir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.toLowerCase().endsWith('.lnk')) continue
+      const file = path.join(dir, name)
+      try {
+        const link = shell.readShortcutLink(file)
+        if (link.appUserModelId !== APP_ID || (link.icon && pathKey(link.icon) === pathKey(devIcon))) continue
+        shell.writeShortcutLink(file, 'update', { target: link.target, icon: devIcon, iconIndex: 0 })
+      } catch {
+        // Not a shortcut this app can read: not ours.
+      }
+    }
+  } catch {
+    // No Start Menu folder to look in.
+  }
+}
+
 function createWindow(): void {
   win = new BrowserWindow({
     width: 1440,
@@ -1108,6 +1142,7 @@ function createWindow(): void {
     minHeight: 600,
     backgroundColor: store.state.settings.theme === 'dark' ? '#0e1014' : '#ffffff',
     title: 'AIDE',
+    ...(devIcon ? { icon: devIcon } : {}),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -1142,7 +1177,9 @@ function createWindow(): void {
 if (process.env.AIDE_USER_DATA) app.setPath('userData', path.resolve(process.env.AIDE_USER_DATA))
 
 void app.whenReady().then(() => {
-  if (process.platform === 'win32') app.setAppUserModelId('dev.aide.app')
+  if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
+  ownDevShortcut()
+  if (devIcon && process.platform === 'darwin') app.dock?.setIcon(devIcon)
   store = new Store()
   agents = new AgentManager({
     store,
