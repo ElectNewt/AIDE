@@ -682,8 +682,6 @@ function Integrations(): React.JSX.Element {
 
 export function SettingsDialog(): React.JSX.Element {
   const settings = useStore((s) => s.settings)
-  const projects = useStore((s) => s.projects)
-  const repos = useStore((s) => s.repos)
   const [editor, setEditor] = useState(settings.editorCommand)
   const [prefix, setPrefix] = useState(settings.branchPrefix)
   useEffect(() => setPrefix(settings.branchPrefix), [settings.branchPrefix])
@@ -793,57 +791,11 @@ export function SettingsDialog(): React.JSX.Element {
 
       <Integrations />
 
-      <h3 className="settings-sub">Projects</h3>
       <p className="muted small">
-        A project is an area of work, not one repository. Give it the folder its repositories are in; they are found by themselves, and a thread
-        picks up the ones it needs.
+        What is set here applies everywhere. A project can set its own model, permissions, branch names, folders and instructions on its page, and
+        projects inside it inherit them.
       </p>
-      <ul className="project-list">
-        {projects.map((project) => {
-          const count = repos.filter((repo) => repo.projectId === project.id && repo.isGit).length
-          return (
-            <li key={project.id} className="project-item">
-              <div className="project-line">
-                <input
-                  className="project-name"
-                  defaultValue={project.name}
-                  title="Rename this project"
-                  onBlur={(e) => {
-                    if (e.target.value.trim() && e.target.value.trim() !== project.name) void attempt(api.renameProject(project.id, e.target.value))
-                    else e.target.value = project.name
-                  }}
-                  onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-                />
-                <span className="muted small">
-                  {count === 0 ? 'no repository' : count === 1 ? '1 repository' : `${count} repositories`}
-                </span>
-                <span className="grow" />
-                <button className="link" title="For a project whose repositories are not all in one folder" onClick={() => void attempt(api.addProjectFolder(project.id))}>
-                  Add folder
-                </button>
-                <button className="link" onClick={() => void attempt(api.removeProject(project.id))}>
-                  Remove
-                </button>
-              </div>
-              {project.folders.map((folder) => (
-                <div key={folder} className="project-folder">
-                  <span className="muted small mono">{folder}</span>
-                  {project.folders.length > 1 && (
-                    <button className="link small" onClick={() => void attempt(api.removeProjectFolder(project.id, folder))}>
-                      Leave out
-                    </button>
-                  )}
-                </div>
-              ))}
-            </li>
-          )
-        })}
-        {projects.length === 0 && <li className="muted">No projects yet.</li>}
-      </ul>
       <div className="modal-actions">
-        <button className="btn" onClick={() => void attempt(api.addProject())}>
-          Add a project…
-        </button>
         <button className="btn primary" onClick={() => useStore.getState().setDialog(null)}>
           Close
         </button>

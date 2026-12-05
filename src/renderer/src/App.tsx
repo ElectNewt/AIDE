@@ -3,6 +3,7 @@ import { ContextPanel } from './components/ContextPanel'
 import { DeleteDialog, ParkDialog, SettingsDialog, ShipDialog, Switcher } from './components/Dialogs'
 import { NewThread } from './components/NewThread'
 import { Overview } from './components/Overview'
+import { ProjectPage } from './components/ProjectPage'
 import { Sidebar } from './components/Sidebar'
 import { ThreadView } from './components/ThreadView'
 import { useStore } from './store'
@@ -71,6 +72,7 @@ export function App(): React.JSX.Element | null {
   const selected = useStore((s) => (s.selectedId ? s.threads[s.selectedId] : undefined))
   const split = useStore((s) => s.split)
   const composing = useStore((s) => s.composing)
+  const project = useStore((s) => (s.projectPage ? s.projects.find((p) => p.id === s.projectPage) : undefined))
   const showContext = useStore((s) => s.showContext)
   const dialog = useStore((s) => s.dialog)
   const error = useStore((s) => s.error)
@@ -132,6 +134,8 @@ export function App(): React.JSX.Element | null {
           <ThreadView key={selected.id} thread={selected} />
         ) : composing ? (
           <NewThread />
+        ) : project ? (
+          <ProjectPage key={project.id} project={project} />
         ) : (
           <Overview />
         )}

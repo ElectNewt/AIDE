@@ -1,4 +1,4 @@
-import type { LinkItem, LinkState, TicketPreview, Tone } from '../../shared/types'
+import type { LinkItem, LinkState, TicketPreview, TicketRef, Tone } from '../../shared/types'
 import { getJson, HttpError, type Integration, type IntegrationContext } from './types'
 
 interface JiraStatus {
@@ -110,7 +110,27 @@ export const jira: Integration = {
       title: issue.fields?.summary ?? '',
       description: (issue.fields?.description ?? '').slice(0, 6000),
       status: issue.fields?.status?.name,
+      state: stateOf(issue.fields?.status).state,
       url: `${baseUrl(ctx)}/browse/${issue.key}`
     }
+  },
+
+  /** Follows "parent" upwards: sub-task to task, task to epic, epic to whatever your Jira puts above epics. */
+  async ancestors(key, ctx): Promise<TicketRef[]> {
+    const out: TicketRef[] = []
+    let current = key
+    for (let level = 0; level < 6; level++) {
+      const parent = (await fetchIssue(ctx, current, 'summary,status,issuetype,parent')).fields?.parent
+      if (!parent?.key || parent.key === key || out.some((seen) => seen.key === parent.key)) break
+      out.push({
+        key: parent.key,
+        title: parent.fields?.summary ?? parent.key,
+        status: parent.fields?.status?.name,
+        state: stateOf(parent.fields?.status).state,
+        url: `${baseUrl(ctx)}/browse/${parent.key}`
+      })
+      current = parent.key
+    }
+    return out
   }
 }

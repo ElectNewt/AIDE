@@ -78,6 +78,7 @@ export class Store {
         delete legacy.path
         delete legacy.isGit
       }
+      project.config ??= {}
       return project
     })
     const threads = (raw.threads ?? []).map((t) => {

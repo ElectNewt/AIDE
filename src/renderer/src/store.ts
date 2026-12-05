@@ -38,8 +38,8 @@ export const isMac = window.aide.platform === 'darwin'
 
 export type Dialog = 'switcher' | 'settings' | 'park' | 'delete' | 'ship' | null
 
-/** How the sidebar sorts threads into sections: by who has to act, or by the feature they belong to. */
-export type Grouping = 'status' | 'feature'
+/** How the sidebar arranges threads: by who has to act, or inside the projects they belong to. */
+export type Grouping = 'status' | 'tree'
 
 const dark = window.matchMedia('(prefers-color-scheme: dark)')
 let theme: Theme = 'light'
@@ -68,6 +68,10 @@ interface UiState {
   links: Record<string, LinkGroup[]>
   /** Writing a new thread, in place of a thread or the overview. */
   composing: boolean
+  /** The project a new thread is being written for. */
+  composeIn: string | null
+  /** The project whose page is on screen, in place of a thread or the overview. */
+  projectPage: string | null
   grouping: Grouping
   items: Record<string, Item[]>
   stream: Record<string, string>
@@ -97,8 +101,10 @@ interface UiState {
   select(id: string | null, itemId?: string): void
   /** Opens a thread next to the one on screen. */
   openBeside(id: string): void
-  /** Opens the page where a new thread is written. */
-  compose(): void
+  /** Opens the page where a new thread is written, for the given project or the one you are in. */
+  compose(projectId?: string): void
+  /** Shows a project's own page. */
+  openProject(projectId: string): void
   setGrouping(grouping: Grouping): void
   /** Moves your focus to a thread that is already on screen. */
   focusPane(id: string): void
@@ -154,7 +160,9 @@ export const useStore = create<UiState>((set, get) => ({
   usage: null,
   links: {},
   composing: false,
-  grouping: localStorage.getItem('aide.grouping') === 'feature' ? 'feature' : 'status',
+  composeIn: null,
+  projectPage: null,
+  grouping: localStorage.getItem('aide.grouping') === 'status' ? 'status' : 'tree',
   items: {},
   stream: {},
   skills: {},
@@ -266,7 +274,7 @@ export const useStore = create<UiState>((set, get) => ({
     const keepFile = openFile && !(focusItem && openFile.threadId === id) ? openFile : null
     if (id && (id === selectedId || split?.includes(id))) {
       // Already on screen: just move there.
-      set({ selectedId: id, composing: false, dialog: null, focusItem, openFile: keepFile })
+      set({ selectedId: id, composing: false, projectPage: null, dialog: null, focusItem, openFile: keepFile })
       syncVisible(get())
       return
     }
@@ -275,6 +283,7 @@ export const useStore = create<UiState>((set, get) => ({
     set({
       selectedId: thread ? id : null,
       composing: false,
+      projectPage: null,
       // In a split, the new thread takes the place of the pane you were in.
       split: thread && id && split ? (split.map((pane) => (pane === selectedId ? id : pane)) as [string, string]) : null,
       dialog: null,
@@ -293,8 +302,16 @@ export const useStore = create<UiState>((set, get) => ({
     }
   },
 
-  compose() {
-    set({ composing: true, selectedId: null, split: null, dialog: null, openFile: null, focusItem: null, reentry: null })
+  compose(projectId) {
+    const { selectedId, threads, projectPage, composeIn } = get()
+    // In the project you are looking at, unless one is named.
+    const where = projectId ?? (selectedId ? threads[selectedId]?.projectId : undefined) ?? projectPage ?? composeIn
+    set({ composing: true, composeIn: where ?? null, selectedId: null, split: null, dialog: null, openFile: null, focusItem: null, reentry: null })
+    syncVisible(get())
+  },
+
+  openProject(projectId) {
+    set({ projectPage: projectId, composing: false, selectedId: null, split: null, dialog: null, openFile: null, focusItem: null, reentry: null })
     syncVisible(get())
   },
 

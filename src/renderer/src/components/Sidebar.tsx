@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Project, Thread, UsageLimit } from '../../../shared/types'
-import { weinbergLoss } from '../../../shared/types'
+import { projectSubtree, weinbergLoss } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
-import { api, isMac, useStore } from '../store'
-import { ago, BUCKET_LABEL, bucketOf, loadLevel, overlapsFor, placeLabel, projectLabel, resetsIn, sortByRecent, usageLevel, type Bucket } from '../util'
-import { Badges, Icon } from './icons'
+import { api, attempt, isMac, useStore } from '../store'
+import { ago, BUCKET_LABEL, bucketOf, loadLevel, overlapsFor, placeLabel, repoNames, resetsIn, sortByRecent, usageLevel, type Bucket } from '../util'
+import { Badges, Icon, StateIcon } from './icons'
 
 const MOD = isMac ? '⌘' : 'Ctrl+'
 const ORDER: Bucket[] = ['needs', 'working', 'open', 'parked', 'done']
@@ -98,7 +98,10 @@ export function StatusMark({ thread }: { thread: Thread }): React.JSX.Element {
   return <span className={`mark dot dot-${bucket} ${thread.run === 'error' ? 'dot-error' : ''}`} />
 }
 
-function ThreadRow({ thread, now, showTicket }: { thread: Thread; now: number; showTicket: boolean }): React.JSX.Element {
+/** What is being dragged in the sidebar: a thread into a project, or a project into another. */
+const DRAG = 'application/x-aide'
+
+function ThreadRow({ thread, now, showTicket, depth }: { thread: Thread; now: number; showTicket: boolean; depth?: number }): React.JSX.Element {
   const selected = useStore((s) => s.selectedId === thread.id)
   const all = useStore((s) => s.threads)
   const projects = useStore((s) => s.projects)
@@ -108,7 +111,13 @@ function ThreadRow({ thread, now, showTicket }: { thread: Thread; now: number; s
   return (
     <button
       className={`row row-${bucketOf(thread)} ${selected ? 'selected' : ''} ${beside ? 'beside' : ''}`}
-      title={`${isMac ? '⌘' : 'Ctrl'}+click to open beside the current thread`}
+      style={depth === undefined ? undefined : { paddingLeft: 8 + depth * 14 }}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(DRAG, JSON.stringify({ thread: thread.id }))
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+      title={`${isMac ? '⌘' : 'Ctrl'}+click to open beside the current thread. Drag into a project to move it.`}
       onClick={(e) => {
         const { select, openBeside } = useStore.getState()
         if (e.ctrlKey || e.metaKey) openBeside(thread.id)
@@ -124,7 +133,7 @@ function ThreadRow({ thread, now, showTicket }: { thread: Thread; now: number; s
         <span className="row-meta">
           {showTicket && thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
           <Badges badges={thread.badges} />
-          <span className="row-repos">{placeLabel(thread, projects)}</span>
+          <span className="row-repos">{depth === undefined ? placeLabel(thread, projects) : repoNames(thread)}</span>
           {thread.queue.length > 0 && <span title="Messages waiting to be sent">{thread.queue.length} queued</span>}
           {overlaps.length > 0 && (
             <span
@@ -161,32 +170,153 @@ function byStatus(threads: Thread[]): Section[] {
   }))
 }
 
-/** By what the work belongs to: its ticket, or without one its project. Finished work goes last. */
-function byFeature(threads: Thread[], projects: Project[]): Section[] {
-  const sections = new Map<string, Section>()
-  const done: Thread[] = []
-  for (const thread of threads) {
-    if (thread.state === 'done') {
-      done.push(thread)
-      continue
-    }
-    const project = projectLabel(thread, projects)
-    const key = thread.ticket || `project:${project}`
-    let section = sections.get(key)
-    if (!section) {
-      section = { key, label: thread.ticket || project, threads: [] }
-      sections.set(key, section)
-    }
-    section.detail ??= thread.ticket ? thread.ticketTitle : undefined
-    section.threads.push(thread)
+const FOLDED = 'aide.folded'
+const readFolded = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(FOLDED) ?? '[]') as string[]
+  } catch {
+    return []
   }
-  const out = [...sections.values()]
-  // Within a feature, what needs you comes first.
-  for (const section of out) {
-    section.threads.sort((a, b) => ORDER.indexOf(bucketOf(a)) - ORDER.indexOf(bucketOf(b)) || b.updatedAt - a.updatedAt)
-  }
-  if (done.length) out.push({ key: 'done', label: BUCKET_LABEL.done, tone: 'done', threads: done })
-  return out
+}
+
+/** Drops a dragged thread or project into a project, or with no target, a project to the top level. */
+function drop(e: React.DragEvent, target: string | null): void {
+  const raw = e.dataTransfer.getData(DRAG)
+  if (!raw) return
+  e.preventDefault()
+  e.stopPropagation()
+  const what = JSON.parse(raw) as { thread?: string; project?: string }
+  if (what.thread && target) void attempt(api.moveThread(what.thread, target))
+  else if (what.project && what.project !== target) void attempt(api.updateProject(what.project, { parentId: target }))
+}
+
+/**
+ * One project in the tree: its name, what is going on inside it at a glance,
+ * and under it the projects and threads it holds.
+ */
+function ProjectNode({
+  project,
+  depth,
+  now,
+  folded,
+  toggle
+}: {
+  project: Project
+  depth: number
+  now: number
+  folded: string[]
+  toggle(id: string): void
+}): React.JSX.Element | null {
+  const projects = useStore((s) => s.projects)
+  const threads = useStore((s) => s.threads)
+  const onPage = useStore((s) => s.projectPage === project.id || (s.composing && s.composeIn === project.id))
+  const [over, setOver] = useState(false)
+  const inside = useMemo(() => projectSubtree(projects, project.id), [projects, project.id])
+  const live = Object.values(threads).filter((t) => t.state !== 'done' && inside.has(t.projectId))
+  // A level made from a ticket has nothing to show once its work is finished.
+  if (project.auto && !live.length) return null
+  const own = live
+    .filter((t) => t.projectId === project.id)
+    .sort((a, b) => ORDER.indexOf(bucketOf(a)) - ORDER.indexOf(bucketOf(b)) || b.updatedAt - a.updatedAt)
+  const children = projects.filter((p) => p.parentId === project.id).sort((a, b) => a.createdAt - b.createdAt)
+  const isFolded = folded.includes(project.id)
+  const needs = live.filter((t) => bucketOf(t) === 'needs').length
+  const working = live.filter((t) => bucketOf(t) === 'working').length
+  const { openProject, compose } = useStore.getState()
+  return (
+    <div className="tree-node">
+      <div
+        className={`tree-item ${onPage ? 'on' : ''} ${over ? 'over' : ''} ${live.length ? '' : 'idle'}`}
+        style={{ paddingLeft: 2 + depth * 14 }}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(DRAG, JSON.stringify({ project: project.id }))
+          e.dataTransfer.effectAllowed = 'move'
+          e.stopPropagation()
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes(DRAG)) return
+          e.preventDefault()
+          setOver(true)
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          setOver(false)
+          drop(e, project.id)
+        }}
+      >
+        <button className="tree-chev" title={isFolded ? 'Unfold' : 'Fold'} onClick={() => toggle(project.id)}>
+          {isFolded ? '▸' : '▾'}
+        </button>
+        <button
+          className="tree-name"
+          title={`${project.ticket ? `${project.ticket}: ` : ''}${project.name}\nOpen this project: its threads and what it configures`}
+          onClick={() => openProject(project.id)}
+        >
+          {project.ticket && project.ticketState && <StateIcon kind="ticket" state={project.ticketState} />}
+          {project.ticket && <span className="ticket-key">{project.ticket}</span>}
+          <span className="tree-title">{project.name}</span>
+        </button>
+        {isFolded && working > 0 && <span className="mark mark-working spinner" title={`${working} working`} />}
+        {isFolded && needs > 0 && (
+          <span className="roll roll-needs" title={`${needs} waiting for you`}>
+            {needs}
+          </span>
+        )}
+        {isFolded && live.length > 0 && needs === 0 && <span className="roll">{live.length}</span>}
+        <button className="icon-btn tiny tree-add" title={`New thread in ${project.name}`} onClick={() => compose(project.id)}>
+          <Icon name="plus" size={13} />
+        </button>
+      </div>
+      {!isFolded && (
+        <>
+          {children.map((child) => (
+            <ProjectNode key={child.id} project={child} depth={depth + 1} now={now} folded={folded} toggle={toggle} />
+          ))}
+          {own.map((thread) => (
+            <ThreadRow key={thread.id} thread={thread} now={now} showTicket depth={depth + 1} />
+          ))}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** Threads inside the projects they belong to, to any depth. Finished work goes last. */
+function Tree({ now, showDone, setShowDone }: { now: number; showDone: boolean; setShowDone(next: boolean): void }): React.JSX.Element {
+  const projects = useStore((s) => s.projects)
+  const threads = useStore((s) => s.threads)
+  const [folded, setFolded] = useState(readFolded)
+  const toggle = (id: string): void =>
+    setFolded((list) => {
+      const next = list.includes(id) ? list.filter((other) => other !== id) : [...list, id]
+      localStorage.setItem(FOLDED, JSON.stringify(next))
+      return next
+    })
+  const tops = projects.filter((p) => !p.parentId || !projects.some((other) => other.id === p.parentId)).sort((a, b) => a.createdAt - b.createdAt)
+  const all = sortByRecent(Object.values(threads))
+  const stray = all.filter((t) => t.state !== 'done' && !projects.some((p) => p.id === t.projectId))
+  const done = all.filter((t) => t.state === 'done')
+  return (
+    <>
+      {tops.map((project) => (
+        <ProjectNode key={project.id} project={project} depth={0} now={now} folded={folded} toggle={toggle} />
+      ))}
+      {stray.map((thread) => (
+        <ThreadRow key={thread.id} thread={thread} now={now} showTicket depth={0} />
+      ))}
+      {done.length > 0 && (
+        <section className="group group-done">
+          <h3 className="clickable" onClick={() => setShowDone(!showDone)}>
+            <span className="group-label">{BUCKET_LABEL.done}</span>
+            <span className="group-count">{done.length}</span>
+            <span className="chev">{showDone ? '▾' : '▸'}</span>
+          </h3>
+          {showDone && done.map((thread) => <ThreadRow key={thread.id} thread={thread} now={now} showTicket />)}
+        </section>
+      )}
+    </>
+  )
 }
 
 export function Sidebar(): React.JSX.Element {
@@ -200,11 +330,15 @@ export function Sidebar(): React.JSX.Element {
 
   const sections = useMemo(() => {
     const sorted = sortByRecent(Object.values(threads))
-    return grouping === 'feature' ? byFeature(sorted, projects) : byStatus(sorted)
-  }, [threads, grouping, projects])
+    return grouping === 'tree' ? [] : byStatus(sorted)
+  }, [threads, grouping])
 
   const { select, setDialog, compose, setGrouping } = useStore.getState()
-  const any = Object.keys(threads).length > 0
+  const any = Object.keys(threads).length > 0 || projects.length > 0
+  const newProject = async (): Promise<void> => {
+    const project = await attempt(api.createProject({}))
+    if (project) useStore.getState().openProject(project.id)
+  }
 
   return (
     <aside className="sidebar">
@@ -233,23 +367,30 @@ export function Sidebar(): React.JSX.Element {
 
       {any && (
         <div className="side-head">
-          <span>Threads</span>
+          <span>{grouping === 'tree' ? 'Projects' : 'Threads'}</span>
+          <span className="grow" />
+          {grouping === 'tree' && (
+            <button className="icon-btn tiny" title="New project: something you are working on, with its own settings and threads" onClick={() => void newProject()}>
+              <Icon name="plus" size={13} />
+            </button>
+          )}
           <span className="segmented" role="group" aria-label="Group threads by">
             <button className={grouping === 'status' ? 'on' : ''} title="Group by who has to act next" onClick={() => setGrouping('status')}>
               Status
             </button>
-            <button
-              className={grouping === 'feature' ? 'on' : ''}
-              title="Group by ticket, or by project for work without one"
-              onClick={() => setGrouping('feature')}
-            >
-              Feature
+            <button className={grouping === 'tree' ? 'on' : ''} title="Threads inside the projects they belong to" onClick={() => setGrouping('tree')}>
+              Projects
             </button>
           </span>
         </div>
       )}
 
-      <nav className="threads">
+      <nav
+        className="threads"
+        onDragOver={(e) => grouping === 'tree' && e.dataTransfer.types.includes(DRAG) && e.preventDefault()}
+        onDrop={(e) => grouping === 'tree' && drop(e, null)}
+      >
+        {grouping === 'tree' && <Tree now={now} showDone={showDone} setShowDone={setShowDone} />}
         {sections.map((section) => {
           const isDone = section.key === 'done'
           const collapsed = isDone && !showDone
@@ -264,12 +405,12 @@ export function Sidebar(): React.JSX.Element {
               </h3>
               {!collapsed &&
                 section.threads.map((thread) => (
-                  <ThreadRow key={thread.id} thread={thread} now={now} showTicket={grouping === 'status' || isDone} />
+                  <ThreadRow key={thread.id} thread={thread} now={now} showTicket />
                 ))}
             </section>
           )
         })}
-        {!any && <p className="empty-side">No threads yet. Each task you give an agent becomes a thread that remembers its own context.</p>}
+        {!any && <p className="empty-side">Nothing yet. A project is something you are working on; each task you give an agent in it becomes a thread.</p>}
       </nav>
 
       <Foot now={now} />

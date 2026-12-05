@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FileChange, LinkGroup, LinkItem, Skill, Thread, ThreadRepo } from '../../../shared/types'
+import { projectChain } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { ago, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
@@ -259,61 +260,48 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
     await attempt(api.linkPr(thread.id, attaching, true).then(() => setAttaching(null)))
   }
 
-  const projectIds = [...new Set([...thread.projectIds, ...thread.repos.map((repo) => repo.projectId)])]
+  // What the thread could still pick up: the repositories of its project and of the projects that one is inside.
+  const reach = new Set([...projectChain(projects, thread.projectId).map((p) => p.id), ...thread.projectIds, ...thread.repos.map((repo) => repo.projectId)])
+  const rest = repos.filter((repo) => reach.has(repo.projectId) && !thread.repos.some((used) => used.repoId === repo.id))
 
   return (
     <section className="panel-section">
-      <h4>
-        {projectIds.length === 1 ? 'Project' : 'Projects'}
-        {projectIds.length > 1 && <span className="count">{projectIds.length}</span>}
-      </h4>
-      {projectIds.map((projectId) => {
-        const project = projects.find((p) => p.id === projectId)
-        const used = thread.repos.filter((repo) => repo.projectId === projectId)
-        const rest = repos.filter((repo) => repo.projectId === projectId && !used.some((u) => u.repoId === repo.id))
-        // A project that is one repository of the same name needs no heading of its own.
-        const plain = !rest.length && used.length === 1 && (!project || project.name === used[0].name) && projectIds.length === 1
-        return (
-          <div className="project-group" key={projectId}>
-            {!plain && (
-              <div className="project-head">
-                <span className="project-title">{project?.name ?? 'Unknown project'}</span>
-                <span className="muted small">
-                  {used.length} of {used.length + rest.length} {used.length + rest.length === 1 ? 'repository' : 'repositories'}
-                </span>
-                <span className="grow" />
-                {rest.length > 0 && (
-                  <select
-                    className="select quiet"
-                    value=""
-                    title="Give this thread another repository of the project now. The agent also takes them as it needs them."
-                    onChange={(e) => e.target.value && void attempt(api.addRepo(thread.id, e.target.value))}
-                  >
-                    <option value="" hidden>
-                      + Repository
-                    </option>
-                    {rest.map((repo) => (
-                      <option key={repo.id} value={repo.id}>
-                        {repo.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}
-            {used.map((repo) => (
-              <RepoBlock
-                key={repo.repoId}
-                thread={thread}
-                repo={repo}
-                changes={changes ? changes.filter((c) => c.repoId === repo.repoId) : null}
-                prs={mine(repo)}
-              />
-            ))}
-            {!used.length && <p className="muted small repo-none">No repository yet. One joins as soon as the work reaches it.</p>}
-          </div>
-        )
-      })}
+      <h4>Repositories</h4>
+      {(rest.length > 0 || thread.repos.length !== 1) && (
+        <div className="project-head">
+          <span className="muted small">
+            {thread.repos.length} of {thread.repos.length + rest.length} in use
+          </span>
+          <span className="grow" />
+          {rest.length > 0 && (
+            <select
+              className="select quiet"
+              value=""
+              title="Give this thread another repository of its project now. The agent also takes them as it needs them."
+              onChange={(e) => e.target.value && void attempt(api.addRepo(thread.id, e.target.value))}
+            >
+              <option value="" hidden>
+                + Repository
+              </option>
+              {rest.map((repo) => (
+                <option key={repo.id} value={repo.id}>
+                  {repo.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+      {thread.repos.map((repo) => (
+        <RepoBlock
+          key={repo.repoId}
+          thread={thread}
+          repo={repo}
+          changes={changes ? changes.filter((c) => c.repoId === repo.repoId) : null}
+          prs={mine(repo)}
+        />
+      ))}
+      {!thread.repos.length && <p className="muted small repo-none">No repository yet. One joins as soon as the work reaches it.</p>}
       {elsewhere.length > 0 && (
         <div className="repo-block">
           <div className="repo-head">

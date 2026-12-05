@@ -46,6 +46,12 @@ export interface Host {
   turnEnded(thread: Thread): void
   /** Every repository of the thread's projects, whether the thread uses it yet or not. */
   reposFor(thread: Thread): Repo[]
+  /** Where the thread sits in the tree of projects, e.g. "Payments › Checkout rewrite". */
+  placeOf(thread: Thread): string
+  /** The folders of the thread's project and of the projects it is inside. */
+  foldersFor(thread: Thread): string[]
+  /** The standing instructions of the thread's project and of those above it. */
+  instructionsFor(thread: Thread): string | undefined
   /** Gives the thread the repository of that name, with a checkout of its own where the thread uses them. */
   useRepo(thread: Thread, name: string): Promise<ThreadRepo>
   /** For a file in a project's original checkout: where this thread changes it instead, in its own checkout. */
@@ -412,11 +418,10 @@ export class AgentManager {
       .map((repo) => `- ${repo.name}: ${repo.cwd}${repo.branch ? ` (branch ${repo.branch})` : ''}`)
       .join('\n')
     if (unopened.length) {
-      const projects = thread.projectIds.map((id) => this.host.store.project(id)?.name).filter(Boolean)
       const listed = unopened.slice(0, 60)
       parts.push(
         [
-          `This task belongs to the project${projects.length > 1 ? 's' : ''} ${projects.join(' and ')}. A project here is an area of work whose code is spread over several repositories. Which of them this task needs is for you to find out as you go.`,
+          `This task belongs to the project ${this.host.placeOf(thread)}. A project here is an area of work whose code is spread over several repositories. Which of them this task needs is for you to find out as you go.`,
           thread.repos.length
             ? `In use by this task${thread.isolated ? ', each as its own checkout' : ''}; make changes here:\n${inUse}`
             : 'This task uses no repository yet.',
@@ -439,6 +444,8 @@ export class AgentManager {
           'Reference that key in commit messages and pull request titles.'
       )
     }
+    const standing = this.host.instructionsFor(thread)
+    if (standing) parts.unshift(standing)
     return parts.length ? parts.join('\n\n') : undefined
   }
 
@@ -604,7 +611,7 @@ export class AgentManager {
       // Checkouts of repositories that join later appear in the thread's own folder; allow it from the start.
       if (thread.isolated && thread.workspace) folders.push(git.workspaceDir(thread.workspace))
       // The rest of the project, to read and find out where the work belongs.
-      for (const id of thread.projectIds) folders.push(...(this.host.store.project(id)?.folders ?? []))
+      folders.push(...this.host.foldersFor(thread))
     }
     const extra: string[] = []
     for (const folder of folders) {

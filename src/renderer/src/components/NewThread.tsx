@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Effort, PermissionMode, ThreadSuggestion } from '../../../shared/types'
+import { projectChain, resolveConfig } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { sortByRecent } from '../util'
 import { Icon } from './icons'
@@ -9,31 +10,48 @@ import { RunPickers } from './Pickers'
 const DRAFT = 'new-thread'
 
 /**
- * Starting a thread is writing what you want. The ticket named in the text
- * and the project the work belongs to are found for you. Which repositories
- * of the project it takes is not asked: the ones you name are there from the
- * start and the others join when the work reaches them.
+ * Starting a thread is writing what you want, in the project you are in. The
+ * project's own settings are the starting point, the ticket named in the text
+ * is found for you, and which repositories it takes is not asked: the ones
+ * you name are there from the start and the others join when the work
+ * reaches them.
  */
 export function NewThread(): React.JSX.Element {
   const projects = useStore((s) => s.projects)
   const repos = useStore((s) => s.repos)
   const settings = useStore((s) => s.settings)
+  const composeIn = useStore((s) => s.composeIn)
   const prompt = useStore((s) => s.drafts[DRAFT]) ?? ''
   const setPrompt = (value: string): void => useStore.getState().setDraft(DRAFT, value)
   const lastProjectId = useMemo(
     () => sortByRecent(Object.values(useStore.getState().threads))[0]?.projectId ?? useStore.getState().projects[0]?.id ?? '',
     []
   )
-  const [picked, setPicked] = useState<string[]>(lastProjectId ? [lastProjectId] : [])
-  /** Once you choose the projects yourself, suggestions no longer change them. */
-  const [manual, setManual] = useState(false)
+  const [chosenId, setChosenId] = useState(composeIn ?? lastProjectId)
+  /** Once you choose the project yourself, what is found in the text no longer changes it. */
+  const [manual, setManual] = useState(Boolean(composeIn))
+  // Asked for again from another project while this page is open.
+  useEffect(() => {
+    if (!composeIn) return
+    setChosenId(composeIn)
+    setManual(true)
+  }, [composeIn])
+  const project = projects.find((p) => p.id === chosenId) ?? projects[0]
+  const picked = project ? [project.id] : []
+  const chain = projectChain(projects, project?.id)
+  const config = resolveConfig(projects, settings, project?.id)
   /** Repositories you added to or took out of the ones found in your text. */
   const [added, setAdded] = useState<string[]>([])
   const [dropped, setDropped] = useState<string[]>([])
   const [isolated, setIsolated] = useState(true)
-  const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode)
-  const [model, setModel] = useState(settings.defaultModel)
-  const [effort, setEffort] = useState<Effort>(settings.defaultEffort)
+  /** How the thread runs; the project's own settings until you choose otherwise. */
+  const [own, setOwn] = useState<{ mode?: PermissionMode; model?: string; effort?: Effort }>({})
+  const mode = own.mode ?? config.permissionMode
+  const model = own.model ?? config.model
+  const effort = own.effort ?? config.effort
+  const setMode = (value: PermissionMode): void => setOwn((was) => ({ ...was, mode: value }))
+  const setModel = (value: string): void => setOwn((was) => ({ ...was, model: value }))
+  const setEffort = (value: Effort): void => setOwn((was) => ({ ...was, effort: value }))
   const [suggestion, setSuggestion] = useState<ThreadSuggestion | null>(null)
   const [branches, setBranches] = useState<string[]>([])
   const [base, setBase] = useState('')
@@ -41,10 +59,8 @@ export function NewThread(): React.JSX.Element {
   const asked = useRef('')
   const box = useRef<HTMLTextAreaElement>(null)
 
-  const chosen = picked.map((id) => projects.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => Boolean(p))
-  const others = projects.filter((p) => !picked.includes(p.id))
-  /** Every repository the chosen projects hold. */
-  const available = repos.filter((repo) => picked.includes(repo.projectId))
+  /** Every repository within the project's reach: its own and those of the projects it is inside. */
+  const available = repos.filter((repo) => chain.some((p) => p.id === repo.projectId))
   const anyGit = available.some((repo) => repo.isGit)
 
   /** The repositories the thread starts with: found in the text or added by you, and the only one when there is no choice. */
@@ -57,14 +73,16 @@ export function NewThread(): React.JSX.Element {
   const later = available.filter((repo) => !starting.includes(repo))
   const primary = starting[0]
 
-  /** Takes over what AIDE worked out from the text, unless you have chosen the projects yourself. */
+  /** Takes over what AIDE worked out from the text, unless you have chosen the project yourself. */
   const apply = (found: ThreadSuggestion, byHand: boolean): string[] => {
     setSuggestion(found)
-    if (byHand) return picked
-    const ids = found.projects.map((p) => p.projectId)
-    const next = ids.length ? ids : picked.length ? picked : lastProjectId ? [lastProjectId] : []
-    if (ids.length) setPicked(next)
-    return next
+    const now = project ? [project.id] : []
+    if (byHand) return now
+    const id = found.projects[0]?.projectId
+    // A repository named in the text belongs to a project above this one as much as to this one.
+    if (!id || chain.some((p) => p.id === id)) return now
+    setChosenId(id)
+    return [id]
   }
 
   // A repository cloned since the app started should simply be there.
@@ -96,7 +114,7 @@ export function NewThread(): React.JSX.Element {
     void api.listBranches(primary.id).then((result) => {
       if (!live) return
       setBranches(result.branches)
-      setBase(result.current ?? result.branches[0] ?? '')
+      setBase(config.baseBranch && result.branches.includes(config.baseBranch) ? config.baseBranch : (result.current ?? result.branches[0] ?? ''))
     })
     return () => {
       live = false
@@ -110,14 +128,14 @@ export function NewThread(): React.JSX.Element {
     el.style.height = Math.min(Math.max(el.scrollHeight, 84), 320) + 'px'
   }, [prompt])
 
-  const choose = (ids: string[]): void => {
+  const choose = (id: string): void => {
     setManual(true)
-    setPicked(ids)
+    setChosenId(id)
   }
 
   const addFolder = async (): Promise<void> => {
     const project = await attempt(api.addProject())
-    if (project) choose([...new Set([...picked, project.id])])
+    if (project) choose(project.id)
   }
 
   const start = async (): Promise<void> => {
@@ -126,7 +144,7 @@ export function NewThread(): React.JSX.Element {
     setBusy(true)
     // Sent before the text was read: read it now, so the thread still links itself.
     let found = suggestion
-    let ids = picked
+    let ids: string[] = picked
     if (asked.current !== text) {
       asked.current = text
       found = (await api.suggestThread(text).catch(() => null)) ?? found
@@ -142,7 +160,7 @@ export function NewThread(): React.JSX.Element {
         projectIds: ids,
         repoIds: startWith(
           found,
-          useStore.getState().repos.filter((repo) => ids.includes(repo.projectId))
+          useStore.getState().repos.filter((repo) => projectChain(projects, ids[0]).some((p) => p.id === repo.projectId))
         ).map((repo) => repo.id),
         prompt: text,
         isolated,
@@ -162,7 +180,19 @@ export function NewThread(): React.JSX.Element {
   }
 
   const reasonFor = (id: string): string | undefined => suggestion?.projects.find((p) => p.projectId === id)?.reason
-  const auto = !manual && chosen.some((p) => reasonFor(p.id))
+  const auto = !manual && project && reasonFor(project.id)
+  /** Every project, each under what it is inside, for the picker. */
+  const ordered = useMemo(() => {
+    const out: { id: string; label: string }[] = []
+    const walk = (parentId: string | undefined, depth: number): void => {
+      for (const p of projects.filter((x) => (x.parentId && projects.some((y) => y.id === x.parentId) ? x.parentId : undefined) === parentId)) {
+        out.push({ id: p.id, label: `${'\u00a0\u00a0\u00a0'.repeat(depth)}${p.ticket ? `${p.ticket} ` : ''}${p.name}` })
+        walk(p.id, depth + 1)
+      }
+    }
+    walk(undefined, 0)
+    return out
+  }, [projects])
 
   return (
     <div className="new-thread">
@@ -197,35 +227,31 @@ export function NewThread(): React.JSX.Element {
         </div>
 
         <div className="new-where">
-          <span className="new-label">Works in</span>
-          {chosen.map((project) => (
-            <span key={project.id} className="chip on" title={[...project.folders, reasonFor(project.id)].filter(Boolean).join('\n')}>
-              <Icon name="folder" size={13} />
-              {project.name}
-              <button className="chip-x" title="Leave this project out" onClick={() => choose(picked.filter((id) => id !== project.id))}>
-                <Icon name="close" size={11} />
-              </button>
-            </span>
-          ))}
-          <select
-            className="select quiet add-project"
-            value=""
-            title="Work in one more project, or add one AIDE does not know yet"
-            onChange={(e) => {
-              if (e.target.value === '+') void addFolder()
-              else if (e.target.value) choose([...picked, e.target.value])
-            }}
-          >
-            <option value="" hidden>
-              {chosen.length ? '+ Project' : '+ Add a project'}
-            </option>
-            {others.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-            <option value="+">Add a project…</option>
-          </select>
+          <span className="new-label">In</span>
+          <label className="new-project" title={chain.flatMap((p) => p.folders).join('\n') || undefined}>
+            <Icon name="folder" size={13} />
+            <select
+              className="select quiet"
+              value={project?.id ?? ''}
+              onChange={(e) => {
+                if (e.target.value === '+') void addFolder()
+                else if (e.target.value) choose(e.target.value)
+              }}
+            >
+              {!project && (
+                <option value="" hidden>
+                  Choose a project
+                </option>
+              )}
+              {ordered.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.label}
+                </option>
+              ))}
+              <option value="+">New project from a folder…</option>
+            </select>
+          </label>
+          {chain.length > 1 && <span className="muted small">in {chain.slice(0, -1).map((p) => p.name).join(' › ')}</span>}
           {anyGit && (
             <>
               <span className="new-sep" />
@@ -312,12 +338,18 @@ export function NewThread(): React.JSX.Element {
             <span className="muted small">linked automatically</span>
           </div>
         )}
-        {auto && (
+        {auto && project && (
           <p className="muted small new-why">
-            {chosen
-              .filter((p) => reasonFor(p.id))
-              .map((p) => `${p.name}: ${reasonFor(p.id)!.toLowerCase()}`)
-              .join(' · ')}
+            {project.name}: {reasonFor(project.id)!.toLowerCase()}
+          </p>
+        )}
+        {project && available.length === 0 && (
+          <p className="new-empty">
+            {project.name} has no folder to work in yet.{' '}
+            <button className="link" onClick={() => useStore.getState().openProject(project.id)}>
+              Give it one
+            </button>
+            .
           </p>
         )}
         {projects.length === 0 && (

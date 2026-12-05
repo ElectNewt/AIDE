@@ -24,16 +24,56 @@ export const EFFORTS: { value: Effort; label: string }[] = [
 ]
 
 /**
- * A project is an area of work, such as a product or a client: not one
- * repository. Its code lives in the repositories found in its folders, and a
- * thread picks up the ones it turns out to need.
+ * What a project sets for the work under it. Whatever is left out comes from
+ * the project above it, and at the top from Settings.
+ */
+export interface ProjectConfig {
+  model?: string
+  effort?: Effort
+  permissionMode?: PermissionMode
+  branchPrefix?: string
+  /** The branch new worktrees start from, in the repositories that have it. */
+  baseBranch?: string
+  /** Standing instructions for every agent that works under this project. */
+  instructions?: string
+  /** Switches an integration off (or back on) for this part of the tree. */
+  jira?: boolean
+  github?: boolean
+}
+
+/**
+ * A project is something you are working on: it holds its own configuration,
+ * its threads, and projects inside it, to any depth (an initiative, its epics,
+ * their tasks). It is not a repository: its code lives in the repositories
+ * found in its folders, and a thread picks up the ones it turns out to need.
  */
 export interface Project {
   id: string
   name: string
-  /** Folders that are a repository themselves or hold repositories. */
+  /** The project this one is inside; none for one at the top. */
+  parentId?: string
+  /** The ticket this project stands for, e.g. an epic. */
+  ticket?: string
+  ticketStatus?: string
+  ticketState?: LinkState
+  ticketUrl?: string
+  /** When the ticket was last read. */
+  ticketAt?: number
+  /** Made from the ticket system's hierarchy, not by you. */
+  auto?: boolean
+  /** Folders that are a repository themselves or hold repositories. Projects inside this one use them too. */
   folders: string[]
+  config: ProjectConfig
   createdAt: number
+}
+
+export type ProjectPatch = {
+  name?: string
+  /** null moves the project to the top. */
+  parentId?: string | null
+  ticket?: string
+  /** A null value clears that setting, so it is inherited again. */
+  config?: { [K in keyof ProjectConfig]?: ProjectConfig[K] | null }
 }
 
 /** A repository of a project, or a plain folder when the project's folder is not under git. */
@@ -167,14 +207,16 @@ export interface AccountUsage {
 
 export interface Thread {
   id: string
-  /** The first of the thread's projects. */
+  /** The project this thread is in. */
   projectId: string
-  /** The projects this thread works in; its repositories come from these. */
+  /** Further projects whose repositories this thread may use, besides those above its own. */
   projectIds: string[]
   /** Whether each repository gets a worktree and branch of its own for this thread. */
   isolated: boolean
   /** Name of the thread's folder under ~/.aide/worktrees, which holds its worktrees. */
   workspace?: string
+  /** You moved it to its project yourself, so its ticket no longer decides where it is filed. */
+  placedByHand?: boolean
   /** The branch this thread creates in every repository it changes. */
   branchName?: string
   title: string
@@ -455,6 +497,16 @@ export interface TicketPreview {
   title: string
   description: string
   status?: string
+  state?: LinkState
+  url: string
+}
+
+/** A ticket above another in the ticket system's hierarchy, such as the epic of a task. */
+export interface TicketRef {
+  key: string
+  title: string
+  status?: string
+  state?: LinkState
   url: string
 }
 
@@ -466,7 +518,12 @@ export interface Api {
   /** Asks for another folder for a project whose repositories are not all in one place. */
   addProjectFolder(projectId: string): Promise<void>
   removeProjectFolder(projectId: string, folder: string): Promise<void>
-  renameProject(projectId: string, name: string): Promise<void>
+  /** Makes an empty project, at the top or inside another. */
+  createProject(input: { name?: string; parentId?: string }): Promise<Project>
+  /** Renames or moves a project, binds it to a ticket, or changes what it configures. */
+  updateProject(projectId: string, patch: ProjectPatch): Promise<void>
+  /** Moves a thread into another project. */
+  moveThread(threadId: string, projectId: string): Promise<void>
   removeProject(id: string): Promise<void>
   /** Looks through the projects' folders again, for repositories cloned or removed meanwhile. */
   rescanProjects(): Promise<void>
@@ -522,6 +579,80 @@ export interface Api {
   /** Stores (or with an empty value, forgets) an integration's access token, encrypted on this machine. */
   setSecret(name: SecretName, value: string): Promise<void>
   openExternal(url: string): Promise<void>
+}
+
+/** A project and everything it is inside, the top one first. */
+export function projectChain(projects: Project[], id: string | undefined): Project[] {
+  const out: Project[] = []
+  let current = projects.find((p) => p.id === id)
+  while (current && !out.includes(current)) {
+    out.unshift(current)
+    const parentId: string | undefined = current.parentId
+    current = parentId ? projects.find((p) => p.id === parentId) : undefined
+  }
+  return out
+}
+
+/** The ids of a project and of every project inside it. */
+export function projectSubtree(projects: Project[], id: string): Set<string> {
+  const ids = new Set([id])
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const project of projects) {
+      if (project.parentId && ids.has(project.parentId) && !ids.has(project.id)) {
+        ids.add(project.id)
+        grew = true
+      }
+    }
+  }
+  return ids
+}
+
+/** What applies to work in a project once everything above it is taken into account. */
+export interface ResolvedConfig {
+  model: string
+  effort: Effort
+  permissionMode: PermissionMode
+  branchPrefix: string
+  baseBranch: string
+  /** Every level's standing instructions, the top one first. */
+  instructions: { from: string; text: string }[]
+  jira: boolean
+  github: boolean
+  /** Which project set each value; absent when it comes from Settings. */
+  from: Partial<Record<keyof ProjectConfig, string>>
+}
+
+export function resolveConfig(projects: Project[], settings: Settings, id: string | undefined): ResolvedConfig {
+  const out: ResolvedConfig = {
+    model: settings.defaultModel,
+    effort: settings.defaultEffort,
+    permissionMode: settings.defaultPermissionMode,
+    branchPrefix: settings.branchPrefix,
+    baseBranch: '',
+    instructions: [],
+    jira: true,
+    github: true,
+    from: {}
+  }
+  for (const project of projectChain(projects, id)) {
+    const config = project.config ?? {}
+    const take = <K extends Exclude<keyof ProjectConfig, 'instructions'>>(key: K): void => {
+      const value = config[key]
+      if (value === undefined) return
+      ;(out as unknown as Record<string, unknown>)[key] = value
+      out.from[key] = project.name
+    }
+    take('model')
+    take('effort')
+    take('permissionMode')
+    take('branchPrefix')
+    take('baseBranch')
+    take('jira')
+    take('github')
+    if (config.instructions?.trim()) out.instructions.push({ from: project.name, text: config.instructions.trim() })
+  }
+  return out
 }
 
 /** Weinberg's estimate of the share of a day lost to switching, by number of parallel projects. */

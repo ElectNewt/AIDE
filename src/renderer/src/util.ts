@@ -1,3 +1,4 @@
+import { projectChain } from '../../shared/types'
 import type { Project, Effort, ModelOption, Thread, ThreadFile } from '../../shared/types'
 import { EFFORTS } from '../../shared/types'
 
@@ -77,10 +78,22 @@ export function overlapsFor(thread: Thread, all: Thread[]): Overlap[] {
   return result
 }
 
-/** The project a thread belongs to, or "Shop + Billing" for work across two. */
+/** Where a project sits in the tree: "Payments › Checkout rewrite". */
+export function projectPath(projects: Project[], id: string | undefined): string {
+  return projectChain(projects, id).map((project) => project.name).join(' › ')
+}
+
+/** The project a thread is in, with what it is inside. */
 export function projectLabel(thread: Thread, projects: Project[]): string {
-  const names = thread.projectIds.map((id) => projects.find((p) => p.id === id)?.name).filter(Boolean)
-  return names.join(' + ') || thread.repos.map((repo) => repo.name).join(' + ') || 'Unknown project'
+  // Deep in a tree, the nearest two levels say enough; the rest is in the tooltip and the sidebar.
+  const names = projectChain(projects, thread.projectId).map((project) => project.name)
+  if (names.length > 2) return '… › ' + names.slice(-2).join(' › ')
+  return names.join(' › ') || thread.repos.map((repo) => repo.name).join(' + ') || 'No project'
+}
+
+/** The repositories a thread has picked up so far: "api + web". */
+export function repoNames(thread: Thread): string {
+  return thread.repos.map((repo) => repo.name).join(' + ')
 }
 
 /** Where a thread works: its project, and the repositories it has picked up there so far. */
@@ -88,7 +101,7 @@ export function placeLabel(thread: Thread, projects: Project[]): string {
   const project = projectLabel(thread, projects)
   const repos = thread.repos.map((repo) => repo.name)
   // A project that is one repository of the same name needs saying once.
-  if (!repos.length || (repos.length === 1 && repos[0] === project)) return project
+  if (!repos.length || (repos.length === 1 && project.endsWith(repos[0]))) return project
   return `${project} · ${repos.join(' + ')}`
 }
 

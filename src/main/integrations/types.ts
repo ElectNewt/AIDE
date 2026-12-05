@@ -1,4 +1,4 @@
-import type { LinkGroup, SecretName, Settings, Thread, TicketPreview } from '../../shared/types'
+import type { LinkGroup, SecretName, Settings, Thread, TicketPreview, TicketRef } from '../../shared/types'
 
 export interface IntegrationContext {
   settings: Settings
@@ -18,6 +18,8 @@ export interface Integration {
   links(thread: Thread, ctx: IntegrationContext): Promise<LinkGroup | undefined>
   /** For ticket systems: fetch a ticket so a thread can be started from it. */
   lookupTicket?(key: string, ctx: IntegrationContext): Promise<TicketPreview>
+  /** For ticket systems with a hierarchy: what the ticket is part of, nearest first (its task, epic, initiative). */
+  ancestors?(key: string, ctx: IntegrationContext): Promise<TicketRef[]>
 }
 
 export async function getJson<T>(url: string, headers: Record<string, string>): Promise<T> {

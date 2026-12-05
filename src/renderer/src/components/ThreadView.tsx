@@ -597,7 +597,13 @@ function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): Reac
               <Badges badges={thread.badges} />
             </span>
           )}
-          <span title={thread.repos.map((r) => `${r.name}: ${r.cwd}`).join('\n') || thread.cwd}>{placeLabel(thread, projects)}</span>
+          <button
+            className="meta-place"
+            title={`Open the project\n${thread.repos.map((r) => `${r.name}: ${r.cwd}`).join('\n') || thread.cwd}`}
+            onClick={() => projects.some((p) => p.id === thread.projectId) && useStore.getState().openProject(thread.projectId)}
+          >
+            {placeLabel(thread, projects)}
+          </button>
           {first?.branch && (
             <span className="mono meta-branch" title={thread.cwd}>
               {first.branch}

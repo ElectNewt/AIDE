@@ -1,4 +1,4 @@
-import type { LinkGroup, Thread, TicketPreview } from '../../shared/types'
+import type { LinkGroup, Thread, TicketPreview, TicketRef } from '../../shared/types'
 import { github } from './github'
 import { jira } from './jira'
 import type { Integration, IntegrationContext } from './types'
@@ -35,6 +35,12 @@ export function hasTickets(ctx: IntegrationContext): boolean {
 /** Whether anything is enabled that can say something about a thread. */
 export function anyEnabled(ctx: IntegrationContext): boolean {
   return ALL.some((integration) => integration.enabled(ctx))
+}
+
+/** What a ticket is part of, nearest first; empty where the ticket system has no hierarchy. */
+export async function ticketAncestors(key: string, ctx: IntegrationContext): Promise<TicketRef[]> {
+  const source = ALL.find((integration) => integration.enabled(ctx) && integration.ancestors)
+  return source?.ancestors ? source.ancestors(key.trim().toUpperCase(), ctx) : []
 }
 
 export async function lookupTicket(key: string, ctx: IntegrationContext): Promise<TicketPreview> {

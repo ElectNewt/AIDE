@@ -18,10 +18,10 @@ import type {
   ThreadRepo,
   ThreadSuggestion
 } from '../shared/types'
-import { findTicketKey, parsePrUrl } from '../shared/types'
+import { findTicketKey, parsePrUrl, projectChain, projectSubtree, resolveConfig } from '../shared/types'
 import { AgentManager } from './agent'
 import * as git from './git'
-import { anyEnabled, hasTickets, linksFor, lookupTicket } from './integrations'
+import { anyEnabled, hasTickets, linksFor, lookupTicket, ticketAncestors } from './integrations'
 import * as github from './integrations/github'
 import type { IntegrationContext } from './integrations/types'
 import { isInside, pathKey, syncRepos } from './projects'
@@ -73,8 +73,23 @@ function claudePath(): string | undefined {
   return undefined
 }
 
-function integrationContext(): IntegrationContext {
-  return { settings: store.state.settings, secret: (name) => store.secret(name) }
+/**
+ * What the integrations may use. For work in a project, an integration that
+ * the project or one above it switched off counts as off.
+ */
+function integrationContext(projectId?: string): IntegrationContext {
+  const settings = store.state.settings
+  const secret = (name: Parameters<IntegrationContext['secret']>[0]): string | undefined => store.secret(name)
+  if (!projectId) return { settings, secret }
+  const config = resolveConfig(store.state.projects, settings, projectId)
+  return {
+    settings: {
+      ...settings,
+      jira: { ...settings.jira, enabled: settings.jira.enabled && config.jira },
+      github: { ...settings.github, enabled: settings.github.enabled && config.github }
+    },
+    secret
+  }
 }
 
 function requireThread(id: string): Thread {
@@ -114,9 +129,107 @@ function rescan(): Promise<void> {
   return scanning
 }
 
-/** The repositories a thread can pick up: those of its projects. */
+/** The repositories a thread can pick up: those of its project and of every project that one is inside. */
 function reposOf(thread: Thread): Repo[] {
-  return store.state.repos.filter((repo) => thread.projectIds.includes(repo.projectId))
+  const ids = new Set([
+    ...projectChain(store.state.projects, thread.projectId).map((project) => project.id),
+    ...thread.projectIds,
+    ...thread.repos.map((repo) => repo.projectId)
+  ])
+  return store.state.repos.filter((repo) => ids.has(repo.projectId))
+}
+
+/* ---- the tree of projects, and tickets that place threads in it ---- */
+
+/** Puts a thread into a project and tells the window. */
+function moveThreadTo(thread: Thread, projectId: string): void {
+  if (thread.projectId === projectId) return
+  // Repositories it took from where it was stay usable.
+  thread.projectIds = [...new Set([projectId, ...thread.repos.map((repo) => repo.projectId)])]
+  thread.projectId = projectId
+  touch(thread)
+}
+
+/** The project that stands for a ticket, made inside `parent` when there is none yet. */
+function ticketProject(ticket: { key: string; title: string; status?: string; state?: Project['ticketState']; url?: string }, parent: Project): Project {
+  let project = store.state.projects.find((p) => p.ticket === ticket.key)
+  if (!project) {
+    project = { id: randomUUID(), name: ticket.title || ticket.key, parentId: parent.id, ticket: ticket.key, auto: true, folders: [], config: {}, createdAt: Date.now() }
+    store.state.projects.push(project)
+  } else if (project.auto && ticket.title) {
+    project.name = ticket.title
+  }
+  project.ticketStatus = ticket.status
+  project.ticketState = ticket.state
+  project.ticketUrl = ticket.url ?? project.ticketUrl
+  project.ticketAt = Date.now()
+  return project
+}
+
+/** Whether a project already sits under the one its ticket belongs to, with no other ticket's level in between. */
+function settledUnder(homeId: string, projectId: string): boolean {
+  const chain = projectChain(store.state.projects, projectId)
+  const at = chain.findIndex((project) => project.id === homeId)
+  return at >= 0 && chain.slice(at + 1).every((project) => !project.ticket)
+}
+
+/**
+ * Files a thread where its ticket belongs: under the task, epic and
+ * initiative the ticket system puts it in, making the levels that are not
+ * there yet. Without a ticket, or a hierarchy, the thread stays where you
+ * started it.
+ */
+async function placeByTicket(thread: Thread): Promise<void> {
+  const ctx = integrationContext(thread.projectId)
+  if (!thread.ticket || !hasTickets(ctx)) return
+  const projects = store.state.projects
+  let home = projects.find((p) => p.ticket === thread.ticket)
+  if (!home) {
+    const ancestors = await ticketAncestors(thread.ticket, ctx)
+    if (!store.thread(thread.id) || !ancestors.length) return
+    // New levels hang under the project you started the thread in, or the nearest one above it that you made yourself.
+    const chain = projectChain(projects, thread.projectId)
+    let parent = [...chain].reverse().find((p) => !p.auto) ?? chain[0]
+    if (!parent) return
+    for (const ancestor of [...ancestors].reverse()) parent = ticketProject(ancestor, parent)
+    home = parent
+  }
+  // A project for a ticket gathers every thread on that ticket.
+  for (const other of store.state.threads) {
+    const target = other.placedByHand ? undefined : projects.find((p) => p.ticket === other.ticket)
+    if (target && !settledUnder(target.id, other.projectId)) moveThreadTo(other, target.id)
+  }
+  if (!thread.placedByHand && !settledUnder(home.id, thread.projectId)) moveThreadTo(thread, home.id)
+  store.save()
+  emitProjects()
+}
+
+/** Keeps the name and status of projects that stand for a ticket current, a few at a time. */
+async function refreshTicketProjects(): Promise<void> {
+  const due = store.state.projects
+    .filter((project) => project.ticket && Date.now() - (project.ticketAt ?? 0) > 10 * 60_000)
+    .sort((a, b) => (a.ticketAt ?? 0) - (b.ticketAt ?? 0))
+    .slice(0, 3)
+  let changed = false
+  for (const project of due) {
+    const ctx = integrationContext(project.id)
+    project.ticketAt = Date.now()
+    if (!hasTickets(ctx)) continue
+    try {
+      const found = await lookupTicket(project.ticket!, ctx)
+      if (project.auto && found.title) project.name = found.title
+      project.ticketStatus = found.status
+      project.ticketState = found.state
+      project.ticketUrl = found.url
+      changed = true
+    } catch {
+      // Unreachable or gone: keep what is known and try again later.
+    }
+  }
+  if (changed) {
+    store.save()
+    emitProjects()
+  }
 }
 
 /** One at a time per thread, so two repositories opened at once never land in the same folder. */
@@ -142,6 +255,9 @@ function openRepo(thread: Thread, repo: Repo, base?: string): Promise<ThreadRepo
       const taken = new Set(thread.repos.map((r) => path.basename(r.cwd)))
       let folder = git.slugify(repo.name)
       while (taken.has(folder)) folder += '-2'
+      // A project can name the branch its work starts from; it applies where the repository has it.
+      const usual = base ? '' : resolveConfig(store.state.projects, store.state.settings, thread.projectId).baseBranch
+      if (usual && (await git.listBranches(repo.path)).includes(usual)) base = usual
       const worktree = await git.createWorktree(repo, thread.workspace, folder, thread.branchName, base)
       entry.cwd = worktree.path
       entry.isolated = true
@@ -215,7 +331,8 @@ const linkWork = new Map<string, Promise<LinkGroup[]>>()
  * "feature/SHOP-482-cache": nobody should have to type that in twice.
  */
 async function ticketFromBranch(thread: Thread): Promise<void> {
-  if (thread.ticket || !hasTickets(integrationContext())) return
+  const ctx = integrationContext(thread.projectId)
+  if (thread.ticket || !hasTickets(ctx)) return
   for (const repo of thread.repos) {
     if (!repo.baseSha) continue
     // The thread's own branch name starts with the ticket it was created for, so only look where the branch is yours.
@@ -223,9 +340,10 @@ async function ticketFromBranch(thread: Thread): Promise<void> {
     const key = branch ? findTicketKey(branch.toUpperCase()) : ''
     if (!key) continue
     try {
-      const found = await lookupTicket(key, integrationContext())
+      const found = await lookupTicket(key, ctx)
       thread.ticket = found.key
       thread.ticketTitle = found.title
+      void placeByTicket(thread).catch(() => undefined)
       return
     } catch {
       // Not a ticket after all, or the ticket system is unreachable: try again another time.
@@ -239,7 +357,7 @@ function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
   if (running) return running
   const work = (async (): Promise<LinkGroup[]> => {
     await ticketFromBranch(thread)
-    const groups = await linksFor(thread, integrationContext())
+    const groups = await linksFor(thread, integrationContext(thread.projectId))
     if (!store.thread(thread.id)) return groups
     linkCache.set(thread.id, { at: Date.now(), groups })
     emit({ type: 'links', threadId: thread.id, groups })
@@ -298,6 +416,7 @@ async function watchLinks(): Promise<void> {
     .sort((a, b) => Number(visible.has(b.id)) - Number(visible.has(a.id)) || b.updatedAt - a.updatedAt)
     .slice(0, 3)
   for (const thread of due) await refreshLinks(thread).catch(() => undefined)
+  await refreshTicketProjects().catch(() => undefined)
 }
 
 /** Whether a name appears in the text as a word of its own, e.g. "web-shop" in "fix the login in web-shop". */
@@ -334,19 +453,87 @@ const api: Api = {
   async addProject() {
     if (!win) return null
     const picked = await dialog.showOpenDialog(win, {
-      title: 'Add a project: a repository, or the folder that holds its repositories',
+      title: 'A new project from a folder: a repository, or the folder that holds its repositories',
       properties: ['openDirectory', 'createDirectory']
     })
     const dir = picked.filePaths[0]
     if (picked.canceled || !dir) return null
     const existing = store.state.projects.find((p) => p.folders.some((folder) => pathKey(folder) === pathKey(dir)))
     if (existing) return existing
-    const project: Project = { id: randomUUID(), name: path.basename(dir), folders: [dir], createdAt: Date.now() }
+    const project: Project = { id: randomUUID(), name: path.basename(dir), folders: [dir], config: {}, createdAt: Date.now() }
     store.state.projects.push(project)
     store.save()
     emitProjects()
     await rescan()
     return project
+  },
+
+  async createProject(input) {
+    const parent = input?.parentId ? store.project(input.parentId) : undefined
+    const project: Project = {
+      id: randomUUID(),
+      name: String(input?.name ?? '').trim().slice(0, 80) || (parent ? 'New sub-project' : 'New project'),
+      parentId: parent?.id,
+      folders: [],
+      config: {},
+      createdAt: Date.now()
+    }
+    store.state.projects.push(project)
+    store.save()
+    emitProjects()
+    return project
+  },
+
+  async updateProject(projectId, patch) {
+    const project = store.project(projectId)
+    if (!project || !patch) return
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      project.name = patch.name.trim().slice(0, 80)
+      // A name you gave stays, whatever the ticket is called.
+      project.auto = false
+    }
+    if (patch.parentId === null) project.parentId = undefined
+    else if (typeof patch.parentId === 'string' && patch.parentId !== project.parentId) {
+      if (!store.project(patch.parentId)) throw new Error('Project not found')
+      if (projectSubtree(store.state.projects, project.id).has(patch.parentId)) throw new Error('A project cannot be moved into itself.')
+      project.parentId = patch.parentId
+    }
+    if (typeof patch.ticket === 'string') {
+      const key = patch.ticket.trim().toUpperCase().slice(0, 40)
+      if (key && store.state.projects.some((p) => p.id !== project.id && p.ticket === key)) throw new Error(`Another project already stands for ${key}.`)
+      project.ticket = key || undefined
+      project.ticketStatus = project.ticketState = project.ticketUrl = undefined
+      project.ticketAt = 0
+    }
+    if (patch.config) {
+      const config = project.config
+      const text = (value: unknown, max: number): string | undefined => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined)
+      const flag = (value: unknown): boolean | undefined => (typeof value === 'boolean' ? value : undefined)
+      if ('model' in patch.config) config.model = text(patch.config.model, 100)
+      if ('effort' in patch.config) config.effort = typeof patch.config.effort === 'string' && patch.config.effort && isEffort(patch.config.effort) ? patch.config.effort : undefined
+      if ('permissionMode' in patch.config) {
+        const mode = patch.config.permissionMode
+        config.permissionMode = mode === 'default' || mode === 'acceptEdits' || mode === 'plan' || mode === 'bypassPermissions' ? mode : undefined
+      }
+      if ('branchPrefix' in patch.config) config.branchPrefix = text(patch.config.branchPrefix, 40)?.replace(/[^A-Za-z0-9/_.-]/g, '').replace(/^[/.-]+/, '') || undefined
+      if ('baseBranch' in patch.config) config.baseBranch = text(patch.config.baseBranch, 120)
+      if ('instructions' in patch.config) config.instructions = text(patch.config.instructions, 8000)
+      if ('jira' in patch.config) config.jira = flag(patch.config.jira)
+      if ('github' in patch.config) config.github = flag(patch.config.github)
+      if ('jira' in patch.config || 'github' in patch.config) linkCache.clear()
+    }
+    store.save()
+    emitProjects()
+    if (typeof patch.ticket === 'string' && project.ticket) void refreshTicketProjects().catch(() => undefined)
+  },
+
+  async moveThread(threadId, projectId) {
+    const thread = requireThread(threadId)
+    if (!store.project(projectId)) throw new Error('Project not found')
+    moveThreadTo(thread, projectId)
+    // Where you put it is where it stays, whatever its ticket says.
+    thread.placedByHand = true
+    store.save()
   },
 
   async addProjectFolder(projectId) {
@@ -368,26 +555,21 @@ const api: Api = {
   async removeProjectFolder(projectId, folder) {
     const project = store.project(projectId)
     if (!project) return
-    if (project.folders.length < 2) throw new Error('A project needs at least one folder. Remove the project instead.')
     project.folders = project.folders.filter((f) => pathKey(f) !== pathKey(String(folder)))
     store.save()
     emitProjects()
     await rescan()
   },
 
-  async renameProject(projectId, name) {
-    const project = store.project(projectId)
-    const next = String(name).trim().slice(0, 60)
-    if (!project || !next) return
-    project.name = next
-    store.save()
-    emitProjects()
-  },
-
   async removeProject(id) {
-    if (store.state.threads.some((t) => t.projectIds.includes(id))) {
-      throw new Error('This project still has threads. Delete them first.')
+    const project = store.project(id)
+    if (!project) return
+    if (store.state.threads.some((t) => t.projectId === id)) throw new Error('This project still has threads. Move or delete them first.')
+    if (store.state.threads.some((t) => t.repos.some((r) => r.projectId === id))) {
+      throw new Error('Threads in other projects still work in this project\'s repositories.')
     }
+    // What was inside it moves up one level.
+    for (const child of store.state.projects) if (child.parentId === id) child.parentId = project.parentId
     store.state.projects = store.state.projects.filter((p) => p.id !== id)
     store.state.repos = store.state.repos.filter((r) => r.projectId !== id)
     store.save()
@@ -414,19 +596,16 @@ const api: Api = {
   },
 
   async createThread(input) {
-    const projects = [...new Set(input.projectIds)].map((id) => {
-      const project = store.project(id)
-      if (!project) throw new Error('Project not found')
-      return project
-    })
-    if (!projects.length) throw new Error('Pick a project for this thread.')
+    const item = store.project(input.projectIds?.[0])
+    if (!item) throw new Error('Pick a project for this thread.')
     const prompt = input.prompt.trim()
     if (!prompt) throw new Error('Describe what this thread should do.')
 
     await rescan()
-    const projectIds = projects.map((project) => project.id)
-    const available = store.state.repos.filter((repo) => projectIds.includes(repo.projectId))
-    if (!available.length) throw new Error(`${projects[0].name} has no folder to work in. Give it one in Settings.`)
+    const chainIds = projectChain(store.state.projects, item.id).map((project) => project.id)
+    const available = store.state.repos.filter((repo) => chainIds.includes(repo.projectId))
+    if (!available.length) throw new Error(`${item.name} has no folder to work in yet. Open the project and give it one.`)
+    const config = resolveConfig(store.state.projects, store.state.settings, item.id)
     // What is known to be needed now. The rest joins when the work reaches it.
     const first = [...new Set(input.repoIds ?? [])]
       .map((id) => available.find((repo) => repo.id === id))
@@ -434,8 +613,7 @@ const api: Api = {
     if (!first.length && available.length === 1) first.push(available[0])
 
     const id = randomUUID()
-    const settings = store.state.settings
-    const ticket = (input.ticket.trim().toUpperCase() || (hasTickets(integrationContext()) ? findTicketKey(prompt) : '')).slice(0, 40)
+    const ticket = (input.ticket.trim().toUpperCase() || (hasTickets(integrationContext(item.id)) ? findTicketKey(prompt) : '')).slice(0, 40)
     // The ticket key is shown beside the title and leads the branch name; do not repeat it in either.
     const title = titleFrom(stripTicket(prompt, ticket))
     // One name for the thread's workspace folder and its branch in every repository.
@@ -445,11 +623,11 @@ const api: Api = {
     const now = Date.now()
     const thread: Thread = {
       id,
-      projectId: projectIds[0],
-      projectIds,
+      projectId: item.id,
+      projectIds: [item.id],
       isolated,
       workspace: isolated ? name : undefined,
-      branchName: isolated ? `${settings.branchPrefix.trim()}${name}` : undefined,
+      branchName: isolated ? `${config.branchPrefix.trim()}${name}` : undefined,
       title,
       titleEdited: false,
       goal: prompt,
@@ -493,13 +671,15 @@ const api: Api = {
       thread.cwd = git.workspaceDir(name)
       fs.mkdirSync(thread.cwd, { recursive: true })
     } else {
-      thread.cwd = projects[0].folders[0]
+      thread.cwd = available[0].path
     }
     store.state.threads.push(thread)
     touch(thread)
     agents.send(id, prompt)
-    // Its ticket, the ticket's parent and any pull request of its branch link themselves.
+    // Its ticket, the ticket's parent and any pull request of its branch link themselves,
+    // and the ticket's place in the hierarchy decides where the thread is filed.
     refreshLinksSoon(thread, 300)
+    void placeByTicket(thread).catch(() => undefined)
     return thread
   },
 
@@ -537,7 +717,7 @@ const api: Api = {
     // Other threads on the same ticket show where the work lives.
     for (const thread of [...store.state.threads].sort((a, b) => b.updatedAt - a.updatedAt)) {
       if (thread.ticket !== key) continue
-      for (const projectId of thread.projectIds) addProject(projectId, `Used by another thread on ${key}`)
+      addProject(thread.projectId, `Holds another thread on ${key}`)
       for (const repo of thread.repos) addRepo(repo.repoId, `Used by another thread on ${key}`)
     }
     // So does a branch named after the ticket.
@@ -605,7 +785,9 @@ const api: Api = {
       if (ticket !== thread.ticket) {
         thread.ticket = ticket
         thread.ticketTitle = undefined
+        thread.placedByHand = false
         refreshLinksSoon(thread, 100)
+        void placeByTicket(thread).catch(() => undefined)
       }
     }
     touch(thread)
@@ -973,6 +1155,16 @@ void app.whenReady().then(() => {
     },
     turnEnded: (thread) => refreshLinksSoon(thread),
     reposFor: reposOf,
+    placeOf: (thread) => projectChain(store.state.projects, thread.projectId).map((project) => project.name).join(' › ') || 'unknown',
+    foldersFor: (thread) =>
+      store.state.projects
+        .filter((project) => projectChain(store.state.projects, thread.projectId).includes(project) || thread.projectIds.includes(project.id))
+        .flatMap((project) => project.folders),
+    instructionsFor: (thread) => {
+      const levels = resolveConfig(store.state.projects, store.state.settings, thread.projectId).instructions
+      if (!levels.length) return undefined
+      return 'Standing instructions for this work, set by the person you work for:\n\n' + levels.map((level) => `[${level.from}]\n${level.text}`).join('\n\n')
+    },
     useRepo: async (thread, name) => {
       let repo = repoNamed(thread, name)
       if (!repo) {

@@ -6,9 +6,18 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 
 - **One thread per task.** Each thread is a Claude Code session with its own conversation, plan, changed
   files and status. You start one by writing what you want (`Ctrl+N`); nothing else has to be filled in.
-- **Projects, not repositories.** A project is an area of work: a product, a client, a team's services. You
-  give it the folder its repositories are in (or several folders) and AIDE finds the repositories itself,
-  also ones you clone later. A project that is a single repository works the same way.
+- **Projects are what you are working on.** A project is "working on X": it holds the threads of that work
+  and the configuration they share. Projects go inside projects to any depth, so an initiative can hold its
+  epics, an epic its tasks and a task its sub-tasks. `+` beside *Projects* makes one; a project's page makes
+  the ones inside it.
+- **Configuration is inherited.** A project's page sets, for everything under it: the folders its
+  repositories are in, the model, effort and permissions new threads start with, the branch prefix and the
+  branch to start from, standing instructions for the agent, and whether Jira and GitHub are used at all.
+  Whatever a project leaves open comes from the project it is inside, and at the top from Settings; each
+  field shows the value it gets and where from. Standing instructions add up down the tree.
+- **Folders, not repositories.** You give a project the folder its repositories are in (or several) and
+  AIDE finds the repositories itself, also ones you clone later. A project that is a single repository
+  works the same way, and a project inside another reaches its parent's repositories without any setup.
 - **Repositories join as the work reaches them.** You do not say up front which repositories a task
   touches. The ones you name in your message are there from the start; the agent reads the rest of the
   project freely and takes a repository into use the moment it has to change it. You can also add one from
@@ -22,8 +31,10 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   open: the thread you are looking at every minute, the others every few minutes.
 - **"Where was I?"** After every turn AIDE writes a short summary of where the thread stands and what the
   next move is. Come back after a while and it greets you with that instead of a wall of chat.
-- **Sorted by who has to act, or by feature.** The sidebar groups threads into *Needs you*, *Working*,
-  *Your move*, *Parked* and *Done*, or, with one click, by ticket (and by project for work without one).
+- **A tree of your work, or sorted by who has to act.** The sidebar shows the projects as a tree with their
+  threads inside; a folded project shows how many threads it holds and whether one needs you. Drag a
+  thread or a project to move it. One click switches to *Needs you*, *Working*, *Your move*, *Parked* and
+  *Done*. `Ctrl+N` starts a thread in the project you are in.
 - **The session at a glance.** Each thread shows its model and effort, how full its context window is, what
   it has cost, and how much of your Claude plan's 5-hour and weekly limits is used and when they start
   again. The command to open the same session in Claude Code (`claude --resume …`) is one click away.
@@ -79,6 +90,10 @@ the sidebar and overview repeat in small.
   is told which ticket the work belongs to. The key leads the branch name
   (`aide/SHOP-482-fix-stale-cache-1a2b3c`; the prefix is a setting). Works with Jira Cloud (email + API
   token) and Data Center (personal access token).
+  The ticket also files the thread: AIDE follows the ticket's parents (sub-task, task, epic and whatever
+  is above) and makes those levels as projects under the project you started in, each with its key, title
+  and status. Threads on the same ticket end up together. A thread you move yourself stays where you put
+  it, and a project you made yourself can be bound to a ticket on its page.
 - **GitHub pull requests.** The pull requests opened from the thread's own branch in each of its
   repositories, the ones the thread opened itself (from AIDE or by the agent running `gh pr create`), and
   any you attach by address. Each shows open, draft, merged or closed, and while open its checks and review.
