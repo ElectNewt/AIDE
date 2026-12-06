@@ -11,6 +11,7 @@ import { AttachButton, Shots, addImages, imagesIn, useDrop, useImages } from './
 import { DiffView } from './DiffView'
 import { Badges, Icon, Ring, ThreadKey } from './icons'
 import { RunPickers } from './Pickers'
+import { PluginPages, TabStrip, usePieces } from './PluginTabs'
 import { StatusMark } from './Sidebar'
 
 const EMPTY: Item[] = []
@@ -778,19 +779,33 @@ export function ThreadView({ thread, inSplit = false }: { thread: Thread; inSpli
   const terminal = useStore((s) => Boolean(s.terminals[thread.id]))
   // An image dropped anywhere on the thread lands in its message box.
   const drop = useDrop(thread.id)
+  // What your plugins add to this thread: pages of their own beside the conversation.
+  const tabs = usePieces({ thread }, 'page')
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  const picked = useStore((s) => s.pluginTab[thread.id] ?? null)
+  const tab = tabs.some((entry) => entry.key === picked) ? picked : null
+  const pick = (key: string | null): void => {
+    const state = useStore.getState()
+    if (openFile) state.setOpenFile(null)
+    state.setPluginTab(thread.id, key)
+  }
   return (
     <div className={`thread ${drop.over ? 'dropping' : ''}`} data-thread={thread.id} {...drop.handlers}>
       <Header thread={thread} inSplit={inSplit} />
+      {tabs.length > 0 && <TabStrip first="Conversation" tabs={tabs} active={openFile ? undefined : tab} onPick={pick} actions={setSlot} />}
       <div className="thread-body">
         {openFile ? (
           <DiffView thread={thread} target={openFile} />
         ) : (
-          <>
-            <ReentryBanner thread={thread} />
-            <Conversation thread={thread} />
-            <Composer thread={thread} />
-          </>
+          !tab && (
+            <>
+              <ReentryBanner thread={thread} />
+              <Conversation thread={thread} />
+              <Composer thread={thread} />
+            </>
+          )
         )}
+        <PluginPages key={thread.id} at={{ thread }} tabs={tabs} active={openFile ? null : tab} slot={slot} />
       </div>
       {terminal && <TerminalPanel thread={thread} />}
     </div>

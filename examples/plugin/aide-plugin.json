@@ -1,0 +1,28 @@
+{
+  "name": "Sample",
+  "description": "One of each kind: a page and a section for a project, a page and side panel sections for a thread",
+  "project": {
+    "pages": [
+      { "title": "Commits", "page": "commits.html", "position": 1 }
+    ],
+    "sections": [
+      { "title": "Latest commits", "page": "latest.html", "height": 230, "position": "top" }
+    ]
+  },
+  "thread": {
+    "pages": [
+      { "title": "Commits", "page": "commits.html", "position": 1 },
+      { "title": "Pull requests", "url": "https://github.com/search?type=pullrequests&q={ticket}%20{branch}", "position": 2 }
+    ],
+    "sidebar": [
+      { "title": "Latest commits", "page": "latest.html", "height": 130, "position": "after-repositories" },
+      { "title": "Checkouts", "command": "node checkouts.mjs", "every": 60, "position": "bottom" }
+    ]
+  },
+  "checks": [
+    { "title": "git", "command": "git --version", "fix": "Install git, then check again." }
+  ],
+  "commands": {
+    "log": "node log.mjs"
+  }
+}

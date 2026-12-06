@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, Notification, protocol, session, shell } from 'electron'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type {
   AideEvent,
   Api,
@@ -10,6 +11,8 @@ import type {
   FileChange,
   LinkBadge,
   LinkGroup,
+  PlaceRef,
+  PlacedPiece,
   Project,
   Repo,
   ResolvedConfig,
@@ -19,13 +22,15 @@ import type {
   ThreadRepo,
   ThreadSuggestion
 } from '../shared/types'
-import { findIssue, findTicketKey, parsePrUrl, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName } from '../shared/types'
+import { findIssue, findTicketKey, parsePrUrl, piecesFor, PLUGIN_SCHEME, pluginNeeds, pluginsFor, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName } from '../shared/types'
 import { AgentManager } from './agent'
 import * as attachments from './attachments'
 import * as git from './git'
 import { anyEnabled, hasTickets, linksFor, lookupTicket, ticketAncestors } from './integrations'
 import * as github from './integrations/github'
 import type { IntegrationContext } from './integrations/types'
+import * as plugins from './plugins'
+import { PLUGIN_STYLE } from './pluginStyle'
 import * as prepare from './prepare'
 import { isInside, pathKey, syncRepos } from './projects'
 import { Store } from './store'
@@ -474,6 +479,214 @@ const isEffort = (value: string): value is Effort => ['', 'low', 'medium', 'high
 
 /* ---------- links: kept up to date without being asked ---------- */
 
+/* ---- plugins: sections of your own in a thread's side panel ---- */
+
+/** Looks through the plugin folders and tells the window what is there. */
+function loadPlugins(): void {
+  const before = store.state.plugins
+  store.state.plugins = plugins.scan(store.state.settings.plugins)
+  // What its checks last said holds until they have run again.
+  for (const plugin of store.state.plugins) {
+    const was = before.find((known) => known.id === plugin.id)
+    for (const check of plugin.checks) {
+      const old = was?.checks.find((known) => known.command === check.command)
+      if (old) Object.assign(check, { ok: old.ok, said: old.said })
+    }
+  }
+  sectionCache.clear()
+  emit({ type: 'plugins', plugins: store.state.plugins })
+  void checkPlugins()
+}
+
+let checkedAt = 0
+const checking = new Set<string>()
+
+/**
+ * Finds out whether each plugin has what it needs: the program it calls is
+ * installed, the account it uses is signed in. Until a check has run the
+ * plugin is taken to be fine, so nothing flickers when AIDE starts.
+ */
+async function checkPlugins(only?: string, failingOnly = false): Promise<void> {
+  checkedAt = Date.now()
+  let changed = false
+  const due = store.state.plugins.filter(
+    (plugin) =>
+      plugin.enabled && !plugin.error && plugin.checks.length > 0 && (!only || plugin.id === only) && (!failingOnly || pluginNeeds(plugin).length > 0) && !checking.has(plugin.id)
+  )
+  await Promise.all(
+    due.map(async (plugin) => {
+      checking.add(plugin.id)
+      try {
+        const results = await plugins.runChecks(plugin)
+        const now = store.state.plugins.find((known) => known.id === plugin.id)
+        if (!now) return
+        const was = JSON.stringify(now.checks)
+        now.checks = now.checks.map((check) => results.find((result) => result.command === check.command) ?? check)
+        if (JSON.stringify(now.checks) !== was) changed = true
+      } finally {
+        checking.delete(plugin.id)
+      }
+    })
+  )
+  if (!changed) return
+  emit({ type: 'plugins', plugins: store.state.plugins })
+  // A section that waited for what its plugin needs is asked now.
+  for (const threadId of visible) {
+    const thread = store.thread(threadId)
+    if (thread) void refreshSections(thread).catch(() => undefined)
+  }
+}
+
+/** What each plugin section last printed for each thread, and when. */
+const sectionCache = new Map<string, { at: number; group: LinkGroup }>()
+
+/** Whether any plugin in use has something to say in the side panel. */
+function hasSections(): boolean {
+  return store.state.plugins.some((plugin) => plugin.enabled && !plugin.error && plugin.pieces.some((piece) => piece.place === 'thread' && piece.command))
+}
+
+/** The sections of a thread's side panel that a command fills. */
+function threadSections(thread: Thread): PlacedPiece[] {
+  // A plugin that lacks something it needs is not asked: its section says what is missing instead.
+  return piecesFor(store.state.plugins, store.state.projects, store.state.settings, thread.projectId, 'thread', 'section').filter(
+    (entry) => entry.piece.command && !pluginNeeds(entry.plugin).length
+  )
+}
+
+/**
+ * Asks the plugins in use for a thread to fill their sections. Only for a
+ * thread on screen: that is the only place the sections show. Each command
+ * gets the thread's context as JSON and is asked again once its answer is old.
+ */
+async function pluginGroups(thread: Thread): Promise<LinkGroup[]> {
+  const wanted = threadSections(thread)
+  if (!wanted.length) return []
+  const { context, env } = pluginContext({ threadId: thread.id })
+  const groups = await Promise.all(
+    wanted.map(async ({ plugin, piece: section }) => {
+      const key = `${thread.id}:${plugin.id}:${section.id}`
+      const cached = sectionCache.get(key)
+      if (cached && (!visible.has(thread.id) || Date.now() - cached.at < section.every * 1000)) return cached.group
+      // Not asked yet: the section shows once there is something to show in it.
+      if (!visible.has(thread.id)) return []
+      const group = await plugins.runSection(plugin, section, context, env)
+      sectionCache.set(key, { at: Date.now(), group })
+      return group
+    })
+  )
+  return groups.flat()
+}
+
+/** What a thread is to a plugin. */
+function threadFacts(thread: Thread): Record<string, unknown> {
+  return {
+    id: thread.id,
+    title: thread.title,
+    goal: thread.goal,
+    state: thread.state,
+    ticket: thread.ticket || null,
+    ticketTitle: thread.ticketTitle ?? null,
+    issue: thread.issue?.url ?? null,
+    branch: thread.repos[0]?.branch ?? thread.branchName ?? null,
+    createdAt: new Date(thread.createdAt).toISOString(),
+    pullRequests: thread.badges.filter((badge) => badge.kind === 'pr').map((badge) => ({ url: badge.url, state: badge.state }))
+  }
+}
+
+/**
+ * What a plugin is told about where it is shown: a thread with its ticket,
+ * branch and repositories, or a project with the ticket it stands for (an
+ * epic, say), its repositories and the threads inside it.
+ */
+function pluginContext(at: PlaceRef): { context: Record<string, unknown>; env: Record<string, string> } {
+  const thread = 'threadId' in at ? requireThread(String(at.threadId)) : undefined
+  const projectId = thread ? thread.projectId : String((at as { projectId: string }).projectId)
+  const chain = projectChain(store.state.projects, projectId)
+  if (!thread && !chain.length) throw new Error('Project not found')
+  // The ticket of the project, or of the nearest one above it: the epic or initiative the work belongs to.
+  const epic = [...chain].reverse().find((project) => project.ticket)
+  const theme = store.state.settings.theme
+  const shared = {
+    place: thread ? 'thread' : 'project',
+    theme: theme === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : theme,
+    project: chain.map((project) => project.name),
+    projectTicket: epic ? { key: epic.ticket, title: epic.ticketTitle ?? null, status: epic.ticketStatus ?? null, url: epic.ticketUrl ?? null } : null
+  }
+  if (thread) {
+    const facts = threadFacts(thread)
+    return {
+      context: {
+        ...shared,
+        thread: facts,
+        repos: thread.repos.map((repo) => ({ name: repo.name, path: store.repo(repo.repoId)?.path ?? null, worktree: repo.cwd, branch: repo.branch ?? null })),
+        pullRequests: facts.pullRequests
+      },
+      env: { AIDE_THREAD: thread.id, AIDE_TICKET: thread.ticket, AIDE_BRANCH: String(facts.branch ?? ''), AIDE_PROJECT: shared.project.join('/') }
+    }
+  }
+  const inside = projectSubtree(store.state.projects, projectId)
+  return {
+    context: {
+      ...shared,
+      thread: null,
+      repos: store.state.repos
+        .filter((repo) => repo.isGit && chain.some((project) => project.id === repo.projectId))
+        .map((repo) => ({ name: repo.name, path: repo.path, worktree: repo.path, branch: null })),
+      pullRequests: [],
+      threads: store.state.threads.filter((thread) => inside.has(thread.projectId)).map(threadFacts)
+    },
+    env: { AIDE_THREAD: '', AIDE_TICKET: epic?.ticket ?? '', AIDE_BRANCH: '', AIDE_PROJECT: shared.project.join('/') }
+  }
+}
+
+/** What the plugins in use add to a project's page. Asked while that page is open; each answer is kept as long as its section says. */
+async function projectGroups(projectId: string): Promise<LinkGroup[]> {
+  const wanted = piecesFor(store.state.plugins, store.state.projects, store.state.settings, projectId, 'project', 'section')
+    .filter((entry) => entry.piece.command && !pluginNeeds(entry.plugin).length)
+    .map(({ plugin, piece }) => ({ plugin, section: piece }))
+  if (!wanted.length) return []
+  const { context, env } = pluginContext({ projectId })
+  return Promise.all(
+    wanted.map(async ({ plugin, section }) => {
+      const key = `project:${projectId}:${plugin.id}:${section.id}`
+      const cached = sectionCache.get(key)
+      if (cached && Date.now() - cached.at < section.every * 1000) return cached.group
+      const group = await plugins.runSection(plugin, section, context, env)
+      sectionCache.set(key, { at: Date.now(), group })
+      return group
+    })
+  )
+}
+
+/** Whether a plugin section of this thread has not been asked yet, or was asked longer ago than it wants. */
+function sectionsDue(thread: Thread): boolean {
+  if (!hasSections()) return false
+  return threadSections(thread).some(({ plugin, piece }) => Date.now() - (sectionCache.get(`${thread.id}:${plugin.id}:${piece.id}`)?.at ?? 0) >= piece.every * 1000)
+}
+
+const sectionWork = new Set<string>()
+
+/**
+ * Asks only the plugins again, and leaves what Jira and GitHub said as it is:
+ * a section may want asking more often than those services should be.
+ */
+async function refreshSections(thread: Thread): Promise<void> {
+  const known = linkCache.get(thread.id)
+  if (!known) return void (await refreshLinks(thread))
+  if (linkWork.has(thread.id) || sectionWork.has(thread.id)) return
+  sectionWork.add(thread.id)
+  try {
+    const added = await pluginGroups(thread)
+    const now = linkCache.get(thread.id)
+    if (!now || !store.thread(thread.id)) return
+    const groups = [...now.groups.filter((group) => !group.integration.startsWith('plugin:')), ...added]
+    linkCache.set(thread.id, { at: now.at, groups })
+    emit({ type: 'links', threadId: thread.id, groups })
+  } finally {
+    sectionWork.delete(thread.id)
+  }
+}
+
 /** What the integrations last said about each thread, and when. */
 const linkCache = new Map<string, { at: number; groups: LinkGroup[] }>()
 const linkWork = new Map<string, Promise<LinkGroup[]>>()
@@ -544,7 +757,9 @@ function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
   const work = (async (): Promise<LinkGroup[]> => {
     await ticketFromBranch(thread)
     await nameByIssue(thread).catch(() => undefined)
-    const groups = await linksFor(thread, integrationContext(thread.projectId))
+    const known = await linksFor(thread, integrationContext(thread.projectId))
+    // What your plugins add comes after; one of them failing is its own affair.
+    const groups = [...known, ...(await pluginGroups(thread).catch(() => []))]
     if (!store.thread(thread.id)) return groups
     linkCache.set(thread.id, { at: Date.now(), groups })
     emit({ type: 'links', threadId: thread.id, groups })
@@ -555,7 +770,7 @@ function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
     const badges: LinkBadge[] = items
       .filter((item) => item.kind && item.state && (item.kind === 'pr' || item === ticket))
       .map((item) => ({ kind: item.kind!, state: item.state!, label: item.label, status: item.status ?? '', url: item.url }))
-    const failed = groups.some((group) => group.error)
+    const failed = known.some((group) => group.error)
     let changed = false
     if (!failed && JSON.stringify(badges) !== JSON.stringify(thread.badges)) {
       thread.badges = badges
@@ -676,7 +891,7 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
 
 /** Refreshes a thread's links soon, for when something just happened that may have changed them. */
 function refreshLinksSoon(thread: Thread, delayMs = 1500): void {
-  if (!anyEnabled(integrationContext())) return
+  if (!anyEnabled(integrationContext()) && !hasSections()) return
   setTimeout(() => {
     if (store.thread(thread.id)) void refreshLinks(thread).catch(() => undefined)
   }, delayMs).unref()
@@ -689,7 +904,7 @@ function refreshLinksSoon(thread: Thread, delayMs = 1500): void {
  */
 async function watchLinks(): Promise<void> {
   const ctx = integrationContext()
-  if (!anyEnabled(ctx) || !win || win.isDestroyed()) return
+  if ((!anyEnabled(ctx) && !hasSections()) || !win || win.isDestroyed()) return
   // Without a GitHub sign-in only a few requests an hour are allowed: then just the threads you are looking at, rarely.
   const signedIn = !ctx.settings.github.enabled || (await github.signedIn(ctx).catch(() => false))
   const now = Date.now()
@@ -703,6 +918,10 @@ async function watchLinks(): Promise<void> {
     .sort((a, b) => Number(visible.has(b.id)) - Number(visible.has(a.id)) || b.updatedAt - a.updatedAt)
     .slice(0, 3)
   for (const thread of due) await refreshLinks(thread).catch(() => undefined)
+  for (const id of visible) {
+    const thread = store.thread(id)
+    if (thread && sectionsDue(thread)) await refreshSections(thread).catch(() => undefined)
+  }
   await refreshTicketProjects().catch(() => undefined)
 }
 
@@ -844,6 +1063,11 @@ const api: Api = {
       if ('copyFiles' in patch.config) config.copyFiles = text(patch.config.copyFiles, 4000)
       if ('setup' in patch.config) config.setup = text(patch.config.setup, 4000)
       if ('tidy' in patch.config) config.tidy = flag(patch.config.tidy)
+      if ('pluginsOff' in patch.config) {
+        const off = patch.config.pluginsOff
+        config.pluginsOff = Array.isArray(off) ? off.filter((id): id is string => typeof id === 'string').slice(0, 100) : undefined
+        linkCache.clear()
+      }
       if ('instructions' in patch.config) config.instructions = text(patch.config.instructions, 8000)
       if ('jira' in patch.config) config.jira = flag(patch.config.jira)
       if ('github' in patch.config) config.github = flag(patch.config.github)
@@ -1220,7 +1444,9 @@ const api: Api = {
     // What you are now looking at should be current, not minutes old.
     for (const id of arrived) {
       const thread = store.thread(id)
-      if (thread && Date.now() - (linkCache.get(id)?.at ?? 0) > 20_000) refreshLinksSoon(thread, 50)
+      if (!thread) continue
+      if (Date.now() - (linkCache.get(id)?.at ?? 0) > 20_000) refreshLinksSoon(thread, 50)
+      else if (sectionsDue(thread)) void refreshSections(thread).catch(() => undefined)
     }
   },
 
@@ -1514,7 +1740,109 @@ const api: Api = {
 
   async openExternal(url) {
     if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
+  },
+
+  async addPluginFolder() {
+    if (!win) return
+    const picked = await dialog.showOpenDialog(win, {
+      title: 'A plugin (a folder with an aide-plugin.json), or a folder that holds plugins',
+      properties: ['openDirectory']
+    })
+    const dir = picked.filePaths[0]
+    if (picked.canceled || !dir) return
+    const settings = store.state.settings
+    if (!settings.plugins.folders.some((folder) => pathKey(folder) === pathKey(dir))) settings.plugins.folders.push(dir)
+    store.save()
+    emit({ type: 'settings', settings })
+    loadPlugins()
+  },
+
+  async removePluginFolder(folder) {
+    const settings = store.state.settings
+    settings.plugins.folders = settings.plugins.folders.filter((known) => pathKey(known) !== pathKey(String(folder)))
+    store.save()
+    emit({ type: 'settings', settings })
+    loadPlugins()
+  },
+
+  async setPluginEnabled(id, enabled) {
+    const settings = store.state.settings
+    settings.plugins.off = settings.plugins.off.filter((known) => known !== id)
+    if (!enabled) settings.plugins.off.push(String(id))
+    store.save()
+    emit({ type: 'settings', settings })
+    loadPlugins()
+    linkCache.clear()
+    for (const threadId of visible) {
+      const thread = store.thread(threadId)
+      if (thread) refreshLinksSoon(thread, 100)
+    }
+  },
+
+  async setPluginLayout(layout) {
+    const settings = store.state.settings
+    const kept: typeof settings.plugins.layout = layout ? { ...settings.plugins.layout } : {}
+    for (const [key, at] of Object.entries(layout ?? {})) {
+      if (typeof at?.order !== 'number') continue
+      kept[String(key)] = typeof at.spot === 'string' ? { spot: at.spot, order: at.order } : { order: at.order }
+    }
+    settings.plugins.layout = kept
+    store.save()
+    emit({ type: 'settings', settings })
+  },
+
+  async rescanPlugins() {
+    loadPlugins()
+    linkCache.clear()
+    for (const threadId of visible) {
+      const thread = store.thread(threadId)
+      if (thread) refreshLinksSoon(thread, 100)
+    }
+  },
+
+  async checkPlugins(pluginId) {
+    await checkPlugins(typeof pluginId === 'string' ? pluginId : undefined)
+  },
+
+  async pluginContext(at) {
+    return pluginContext(at).context
+  },
+
+  async pluginRun(pluginId, command, input, at) {
+    const { context, env } = pluginContext(at)
+    const projectId = 'threadId' in at ? requireThread(String(at.threadId)).projectId : String(at.projectId)
+    const plugin = pluginsFor(store.state.plugins, store.state.projects, store.state.settings, projectId).find((known) => known.id === pluginId)
+    if (!plugin) throw new Error('That plugin is not in use here.')
+    const needs = pluginNeeds(plugin)[0]
+    if (needs) throw new Error(`${plugin.name} needs: ${needs.title}.${needs.fix ? ` ${needs.fix}` : ''}`)
+    return plugins.runCommand(plugin, String(command), context, input, env)
+  },
+
+  async projectSections(projectId) {
+    return projectGroups(String(projectId))
   }
+}
+
+/** Serves a plugin's own pages from its folder, and AIDE's look for them. Nothing outside the folder. */
+async function pluginFile(request: Request, pluginId: string): Promise<Response> {
+  const url = new URL(request.url)
+  const plugin = store.state.plugins.find((known) => known.id === pluginId && known.enabled)
+  if (!plugin || url.hostname !== pluginId) return new Response('Not found', { status: 404 })
+  let wanted = ''
+  try {
+    wanted = decodeURIComponent(url.pathname)
+  } catch {
+    return new Response('Not found', { status: 404 })
+  }
+  if (wanted === '/_aide/style.css') return new Response(PLUGIN_STYLE, { headers: { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache' } })
+  let file = plugins.fileIn(plugin, wanted)
+  if (file && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html')
+  if (!file || !fs.existsSync(file)) return new Response('Not found', { status: 404 })
+  const answer = await net.fetch(pathToFileURL(file).toString())
+  // Always the file as it is now: a plugin you are writing shows its changes on the next load.
+  const headers = new Headers(answer.headers)
+  headers.set('Cache-Control', 'no-cache')
+  return new Response(answer.body, { status: answer.status, headers })
 }
 
 const APP_ID = 'dev.aide.app'
@@ -1564,10 +1892,39 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      // For plugin tabs: a web page of yours inside a thread. Each one is checked below before it is let in.
+      webviewTag: true
     }
   })
   win.once('ready-to-show', () => win?.show())
+
+  // A plugin tab is an ordinary web page: no access to AIDE, to node or to this window, and only its own
+  // sign-in storage. Anything else that asks to be embedded is turned away.
+  win.webContents.on('will-attach-webview', (event, prefs, params) => {
+    const partition = String(params.partition ?? '')
+    const src = String(params.src ?? '')
+    const pluginId = /^persist:plugin-([a-z0-9-]+)$/.exec(partition)?.[1]
+    // A plugin's own page comes from its folder and gets window.aide; a web page gets nothing of AIDE.
+    const own = Boolean(pluginId) && src.startsWith(`${PLUGIN_SCHEME}://${pluginId}/`)
+    if (!pluginId || (!own && !/^https?:\/\//i.test(src))) return event.preventDefault()
+    if (own) prefs.preload = path.join(__dirname, '../preload/plugin.js')
+    else delete prefs.preload
+    prefs.nodeIntegration = false
+    prefs.contextIsolation = true
+    prefs.sandbox = true
+    const files = session.fromPartition(partition)
+    if (!files.protocol.isProtocolHandled(PLUGIN_SCHEME)) files.protocol.handle(PLUGIN_SCHEME, (request) => pluginFile(request, pluginId))
+    // Pages there may copy to the clipboard and go full screen; camera, location and the rest stay refused.
+    const allowed = (permission: string): boolean => permission === 'clipboard-sanitized-write' || permission === 'fullscreen'
+    const pages = session.fromPartition(partition)
+    pages.setPermissionRequestHandler((_contents, permission, allow) => allow(allowed(permission)))
+    pages.setPermissionCheckHandler((_contents, permission) => allowed(permission))
+  })
+  // Back from a terminal or a browser where you installed or signed in to what a plugin needed: look again.
+  win.on('focus', () => {
+    if (Date.now() - checkedAt > 10_000) void checkPlugins(undefined, true)
+  })
   win.on('closed', () => (win = null))
 
   // The UI never navigates; links in agent output open in the system browser.
@@ -1591,11 +1948,31 @@ function createWindow(): void {
 // Lets a development or test run keep its data apart from your real threads.
 if (process.env.AIDE_USER_DATA) app.setPath('userData', path.resolve(process.env.AIDE_USER_DATA))
 
+// A plugin's own pages behave like pages of a site: relative links, fetch and storage work in them.
+protocol.registerSchemesAsPrivileged([{ scheme: PLUGIN_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }])
+
 void app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
   ownDevShortcut()
   if (devIcon && process.platform === 'darwin') app.dock?.setIcon(devIcon)
   store = new Store()
+  store.state.plugins = plugins.scan(store.state.settings.plugins)
+  void checkPlugins()
+  // A page in a plugin tab may open a window of its own, as sign-in pages do; it gets the same plain-web-page terms.
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() !== 'webview') return
+    // A plugin's own page stays in its folder: it can reach AIDE, so no other site is loaded in its place.
+    contents.on('will-navigate', (event, url) => {
+      if (!contents.getURL().startsWith(`${PLUGIN_SCHEME}:`) || url.startsWith(`${PLUGIN_SCHEME}:`)) return
+      event.preventDefault()
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
+    })
+    contents.setWindowOpenHandler(({ url }) =>
+      /^https?:\/\//i.test(url)
+        ? { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } } }
+        : { action: 'deny' }
+    )
+  })
   agents = new AgentManager({
     store,
     emit,

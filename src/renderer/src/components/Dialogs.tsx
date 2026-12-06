@@ -14,6 +14,7 @@ import { api, attempt, isMac, useStore } from '../store'
 import { BUCKET_LABEL, bucketOf, effortChoices, fullTitle, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges, ThreadKey } from './icons'
 import { ModelOptions } from './Pickers'
+import { PluginChecks, PluginSwitches } from './PluginTabs'
 
 function Modal({
   title,
@@ -664,6 +665,64 @@ function Integrations(): React.JSX.Element {
   )
 }
 
+/** What you added to AIDE yourself, and where it is looked for. */
+function Plugins(): React.JSX.Element {
+  const plugins = useStore((s) => s.plugins)
+  const folders = useStore((s) => s.settings.plugins.folders)
+  const off = useStore((s) => s.settings.plugins.off)
+  const moved = useStore((s) => Object.keys(s.settings.plugins.layout ?? {}).length > 0)
+  return (
+    <>
+      <h3 className="settings-sub">Plugins</h3>
+      <p className="muted small">
+        Things of your own, each a piece you can have or leave out: a page of a project, a section on a project's page, a page of a thread, a
+        section in a thread's side panel. A plugin is a folder with an aide-plugin.json in it, which says what it adds and where; the README says
+        what goes in that file. AIDE looks in the folder .aide/plugins in your home folder and in the folders you add here. A plugin's commands run
+        on this computer, as you.
+      </p>
+      <PluginSwitches
+        plugins={plugins}
+        off={off}
+        onChange={(key, on) => void attempt(api.setPluginEnabled(key, on))}
+        detail={(plugin) => (
+          <>
+            <div className="plugin-where mono muted">{plugin.dir}</div>
+            {plugin.error && <p className="link-error">{plugin.error}</p>}
+            {!off.includes(plugin.id) && <PluginChecks plugin={plugin} />}
+          </>
+        )}
+      />
+      {!plugins.length && <p className="muted small">None found yet.</p>}
+      {plugins.length > 0 && (
+        <p className="muted small">
+          Where a piece sits is yours to decide: drag its tab, or the heading of its section, to where you want it.{' '}
+          {moved && (
+            <button className="link small" onClick={() => void attempt(api.setPluginLayout(null))}>
+              Put them back where the plugins put them
+            </button>
+          )}
+        </p>
+      )}
+      {folders.map((folder) => (
+        <div key={folder} className="pp-folder">
+          <span className="mono small">{folder}</span>
+          <button className="link small" onClick={() => void attempt(api.removePluginFolder(folder))}>
+            Leave out
+          </button>
+        </div>
+      ))}
+      <div className="plugin-actions">
+        <button className="btn small" onClick={() => void attempt(api.addPluginFolder())}>
+          Add a folder…
+        </button>
+        <button className="btn small" title="Read the plugin folders again, after you added or changed a plugin" onClick={() => void attempt(api.rescanPlugins())}>
+          Look again
+        </button>
+      </div>
+    </>
+  )
+}
+
 export function SettingsDialog(): React.JSX.Element {
   const settings = useStore((s) => s.settings)
   const [editor, setEditor] = useState(settings.editorCommand)
@@ -774,6 +833,7 @@ export function SettingsDialog(): React.JSX.Element {
       </label>
 
       <Integrations />
+      <Plugins />
 
       <p className="muted small">
         What is set here applies everywhere. A project can set its own model, permissions, branch names, folders and instructions on its page, and

@@ -7,6 +7,9 @@ import type {
   Item,
   LinkGroup,
   ModelOption,
+  Plugin,
+  PluginKind,
+  PluginPlace,
   Project,
   Repo,
   Settings,
@@ -90,6 +93,10 @@ interface UiState {
   selectedId: string | null
   /** Two threads side by side, left then right. One of them is `selectedId`. */
   split: [string, string] | null
+  /** What you added to AIDE yourself: tabs and side-panel sections. */
+  plugins: Plugin[]
+  /** The plugin tab showing in each thread; none means its conversation. */
+  pluginTab: Record<string, string | null>
   /** Threads whose terminal panel is open. */
   terminals: Record<string, boolean>
   /** Whether the context panel on the right is shown. */
@@ -117,6 +124,10 @@ interface UiState {
   closePane(id: string): void
   toggleSplit(): void
   toggleTerminal(threadId: string): void
+  setPluginTab(threadId: string, key: string | null): void
+  /** The piece of a plugin being dragged to another place, while it is. */
+  dragPiece: { key: string; place: PluginPlace; kind: PluginKind } | null
+  setDragPiece(piece: { key: string; place: PluginPlace; kind: PluginKind } | null): void
   setShowContext(show: boolean): void
   setDraft(threadId: string, text: string): void
   setDraftImages(owner: string, images: Attachment[]): void
@@ -199,8 +210,12 @@ export const useStore = create<UiState>((set, get) => ({
     terminalShell: '',
     branchPrefix: 'aide/',
     jira: { enabled: false, baseUrl: '', auth: 'cloud', email: '', hasToken: false },
-    github: { enabled: false, hasToken: false }
+    github: { enabled: false, hasToken: false },
+    plugins: { folders: [], off: [], layout: {} }
   },
+  plugins: [],
+  pluginTab: {},
+  dragPiece: null,
   models: [],
   usage: null,
   links: {},
@@ -236,6 +251,7 @@ export const useStore = create<UiState>((set, get) => ({
       repos: state.repos ?? [],
       settings: state.settings,
       models: state.models,
+      plugins: state.plugins ?? [],
       usage: state.usage ?? null,
       threads: Object.fromEntries(state.threads.map((t) => [t.id, t]))
     })
@@ -281,6 +297,9 @@ export const useStore = create<UiState>((set, get) => ({
           break
         case 'models':
           set({ models: event.models })
+          break
+        case 'plugins':
+          set({ plugins: event.plugins })
           break
         case 'usage':
           set({ usage: event.usage })
@@ -434,6 +453,14 @@ export const useStore = create<UiState>((set, get) => ({
   },
   setDialog(dialog) {
     set({ dialog })
+  },
+  setPluginTab(threadId, key) {
+    set((s) => ({ pluginTab: { ...s.pluginTab, [threadId]: key } }))
+  },
+  setDragPiece(piece) {
+    // An embedded page swallows the drag, so the pages stand aside while a piece is carried over them.
+    document.body.classList.toggle('dragging-piece', Boolean(piece))
+    set({ dragPiece: piece })
   },
   setOpenFile(file) {
     const { selectedId } = get()

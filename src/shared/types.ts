@@ -40,6 +40,8 @@ export interface ProjectConfig {
   setup?: string
   /** Whether a thread's worktrees and branches are removed once its pull requests are merged. On unless switched off. */
   tidy?: boolean
+  /** Plugins that are not used for this part of the tree, by id. */
+  pluginsOff?: string[]
   /** Standing instructions for every agent that works under this project. */
   instructions?: string
   /** Switches an integration off (or back on) for this part of the tree. */
@@ -395,6 +397,206 @@ export interface GithubAuth {
   canSignIn: boolean
 }
 
+/* ---------- plugins ---------- */
+
+/** Where something a plugin adds is shown: in a thread, or on the page of a project or sub-project. */
+export type PluginPlace = 'thread' | 'project'
+
+/** The thread or the project a piece of a plugin is shown for. */
+export type PlaceRef = { threadId: string } | { projectId: string }
+
+/** The scheme a plugin's own pages are served under: aide-plugin://<plugin>/<file in its folder>. */
+export const PLUGIN_SCHEME = 'aide-plugin'
+
+/**
+ * What a plugin can add comes in four kinds, each a piece of its own with its
+ * own design: a page of a project, a section on a project's page, a page of a
+ * thread, and a section in a thread's side panel.
+ */
+export type PluginKind = 'page' | 'section'
+
+/** Where a section can sit on a project's page. The first is where it goes when the plugin does not say. */
+export const PROJECT_SPOTS = ['top', 'after-threads', 'bottom'] as const
+/** Where a section can sit in a thread's side panel. The first is where it goes when the plugin does not say. */
+export const SIDEBAR_SPOTS = ['after-repositories', 'top', 'after-summary', 'after-feature', 'after-session', 'after-skills', 'bottom'] as const
+
+/** One thing a plugin adds. */
+export interface PluginPiece {
+  /** Its name within the plugin, e.g. "thread-page-logs". */
+  id: string
+  /** In a thread, or on a project or sub-project. */
+  place: PluginPlace
+  /** A page is a tab of its own. A section sits on the project's page, or in the thread's side panel. */
+  kind: PluginKind
+  title: string
+  /** What it shows is a page of the plugin's own: a file in its folder, which talks to AIDE through window.aide. */
+  page?: string
+  /** A page can be a web address instead, with {ticket}, {branch} and the like filled in. */
+  url?: string
+  /** A section can be rows printed by a command of the plugin instead. */
+  command?: string
+  /** How many seconds what a section's command printed stays good. */
+  every: number
+  /** How tall a section is that shows a page of the plugin, in pixels. */
+  height: number
+  /** A page's place among the tabs, and a section's among those at the same spot: lower comes first. */
+  order: number
+  /** Where a section sits: one of PROJECT_SPOTS, or of SIDEBAR_SPOTS. */
+  spot: string
+}
+
+/** Something a plugin needs before it can work: a program installed, an account signed in. */
+export interface PluginCheck {
+  title: string
+  /** It passes when this command ends without an error. */
+  command: string
+  /** What to do when it does not pass. */
+  fix?: string
+  /** Whether it passed; not there until it has run. */
+  ok?: boolean
+  /** What the command said when it did not pass. */
+  said?: string
+}
+
+/** Something of your own added to AIDE: a folder with an aide-plugin.json. */
+export interface Plugin {
+  id: string
+  name: string
+  description?: string
+  dir: string
+  pieces: PluginPiece[]
+  /** What it needs before its pieces can work. */
+  checks: PluginCheck[]
+  /** Commands the plugin's own pages may run, by name. */
+  commands: Record<string, string>
+  /** Why its manifest could not be used. */
+  error?: string
+  enabled: boolean
+}
+
+export interface PluginSettings {
+  /** Folders to look in besides ~/.aide/plugins: a plugin itself, or a folder of plugins. */
+  folders: string[]
+  /** What you switched off: a plugin by its id, or one piece of it as "plugin/piece". */
+  off: string[]
+  /** Where you dragged a piece to, by "plugin/piece". A piece that is not here sits where its plugin put it. */
+  layout: Record<string, PieceSpot>
+}
+
+/** Where you put a piece yourself: the spot a section sits at, and its place among the others there. */
+export interface PieceSpot {
+  spot?: string
+  order: number
+}
+
+/** A piece with the plugin it belongs to. */
+export interface PlacedPiece {
+  /** How it is named where pieces are switched off: the plugin, a slash, the piece. */
+  key: string
+  plugin: Plugin
+  piece: PluginPiece
+}
+
+export const pieceKey = (plugin: Plugin, piece: PluginPiece): string => `${plugin.id}/${piece.id}`
+
+/** What a plugin still needs before it can work: its checks that did not pass. */
+export const pluginNeeds = (plugin: Plugin): PluginCheck[] => plugin.checks.filter((check) => check.ok === false)
+
+/** The plugins in use for work in a project. */
+export function pluginsFor(plugins: Plugin[], projects: Project[], settings: Settings, projectId: string | undefined): Plugin[] {
+  const off = resolveConfig(projects, settings, projectId).pluginsOff
+  return plugins.filter((plugin) => plugin.enabled && !plugin.error && !off.includes(plugin.id))
+}
+
+/**
+ * The pieces of one kind in use at one place: the pages of a thread, say, or
+ * the sections of a project. What is switched off in Settings or for the
+ * project is left out; the rest comes in the order it is shown in. A piece
+ * you dragged somewhere sits there, not where its plugin put it.
+ */
+export function piecesFor(plugins: Plugin[], projects: Project[], settings: Settings, projectId: string | undefined, place: PluginPlace, kind: PluginKind): PlacedPiece[] {
+  const off = [...settings.plugins.off, ...resolveConfig(projects, settings, projectId).pluginsOff]
+  const spots: readonly string[] = place === 'project' ? PROJECT_SPOTS : SIDEBAR_SPOTS
+  const layout = settings.plugins.layout ?? {}
+  return pluginsFor(plugins, projects, settings, projectId)
+    .flatMap((plugin) => plugin.pieces.filter((piece) => piece.place === place && piece.kind === kind).map((piece) => ({ key: pieceKey(plugin, piece), plugin, piece })))
+    .filter((entry) => !off.includes(entry.key))
+    .map((entry) => {
+      const yours = layout[entry.key]
+      if (!yours) return entry
+      const spot = kind === 'section' && yours.spot && spots.includes(yours.spot) ? yours.spot : entry.piece.spot
+      return { ...entry, piece: { ...entry.piece, order: yours.order, spot } }
+    })
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => a.entry.piece.order - b.entry.piece.order || a.index - b.index)
+    .map(({ entry }) => entry)
+}
+
+/**
+ * What to remember when a piece is dragged somewhere: to a spot, in front of
+ * the piece it was dropped on or, with none, last there. `all` is every piece
+ * of that kind shown where it was dragged, in order. Nothing when the piece
+ * would end up where it already is.
+ */
+export function movedLayout(all: PlacedPiece[], key: string, spot: string, target: string | null): Record<string, PieceSpot> | null {
+  const moving = all.find((entry) => entry.key === key)
+  if (!moving || key === target) return null
+  const before = all.filter((entry) => entry.piece.spot === spot)
+  const there = before.filter((entry) => entry.key !== key)
+  let index = target ? there.findIndex((entry) => entry.key === target) : there.length
+  if (index < 0) return null
+  // Dropped on a piece further along in its own row, it takes that piece's place: the other moves back.
+  if (target && moving.piece.spot === spot && before.indexOf(moving) < before.findIndex((entry) => entry.key === target)) index += 1
+  there.splice(index, 0, moving)
+  if (moving.piece.spot === spot && there.every((entry, at) => entry === before[at])) return null
+  return Object.fromEntries(there.map((entry, order) => [entry.key, spot ? { spot, order } : { order }]))
+}
+
+/** On which side of the piece it is dropped on a dragged piece lands. */
+export function landsAfter(all: PlacedPiece[], key: string, target: string): boolean {
+  const moving = all.find((entry) => entry.key === key)
+  const onto = all.find((entry) => entry.key === target)
+  return Boolean(moving && onto && moving.piece.spot === onto.piece.spot && all.indexOf(moving) < all.indexOf(onto))
+}
+
+/**
+ * A plugin tab's web address, for a thread or for a project. {ticket},
+ * {ticketTitle}, {epic}, {issue}, {branch}, {repo}, {repos}, {thread},
+ * {project}, {since}, {sinceMs}, {now} and {nowMs} are replaced; anything else
+ * in braces is left alone. On a project the ticket is the project's own, or
+ * that of the nearest project above; {epic} is that one in a thread too.
+ */
+export function pluginUrl(template: string, at: { thread?: Thread; project?: Project }, projects: Project[]): string {
+  const thread = at.thread
+  const chain = projectChain(projects, thread ? thread.projectId : at.project?.id)
+  const own = chain[chain.length - 1]
+  const epic = [...chain].reverse().find((project) => project.ticket)
+  const first = thread?.repos[0]
+  const since = thread?.createdAt ?? own?.createdAt ?? Date.now()
+  const issue = thread ? thread.issue : own?.issue
+  const values: Record<string, string> = {
+    ticket: thread ? thread.ticket : (epic?.ticket ?? ''),
+    ticketTitle: (thread ? thread.ticketTitle : epic?.ticketTitle) ?? '',
+    epic: epic?.ticket ?? '',
+    issue: issue ? String(issue.number) : '',
+    branch: first?.branch ?? thread?.branchName ?? '',
+    repo: first?.name ?? '',
+    repos: thread?.repos.map((repo) => repo.name).join(',') ?? '',
+    thread: thread?.title ?? '',
+    project: chain.map((project) => project.name).join('/'),
+    since: new Date(since).toISOString(),
+    sinceMs: String(since),
+    now: new Date().toISOString(),
+    nowMs: String(Date.now())
+  }
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) => (Object.hasOwn(values, name) ? encodeURIComponent(values[name]) : whole))
+}
+
+/** Where a piece that shows a page starts: the plugin's own page, or its web address filled in. */
+export function pieceAddress(plugin: Plugin, piece: PluginPiece, at: { thread?: Thread; project?: Project }, projects: Project[]): string {
+  return piece.page ? `${PLUGIN_SCHEME}://${plugin.id}/${piece.page}` : pluginUrl(piece.url ?? '', at, projects)
+}
+
 export type SecretName = 'jira' | 'github'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -416,10 +618,11 @@ export interface Settings {
   branchPrefix: string
   jira: JiraSettings
   github: GithubSettings
+  plugins: PluginSettings
 }
 
 export type SettingsPatch = Partial<
-  Omit<Settings, 'jira' | 'github'> & {
+  Omit<Settings, 'jira' | 'github' | 'plugins'> & {
     jira: Partial<Omit<JiraSettings, 'hasToken'>>
     github: Partial<Omit<GithubSettings, 'hasToken'>>
   }
@@ -434,6 +637,8 @@ export interface AppState {
   models: ModelOption[]
   /** Not saved: read from Claude Code while the app runs. */
   usage?: AccountUsage
+  /** Not saved: found in the plugin folders while the app runs. */
+  plugins: Plugin[]
 }
 
 export type AideEvent =
@@ -441,6 +646,7 @@ export type AideEvent =
   | { type: 'thread-removed'; id: string }
   | { type: 'projects'; projects: Project[]; repos: Repo[] }
   | { type: 'settings'; settings: Settings }
+  | { type: 'plugins'; plugins: Plugin[] }
   | { type: 'models'; models: ModelOption[] }
   | { type: 'usage'; usage: AccountUsage }
   | { type: 'links'; threadId: string; groups: LinkGroup[] }
@@ -654,6 +860,22 @@ export interface Api {
   /** Stores (or with an empty value, forgets) an integration's access token, encrypted on this machine. */
   setSecret(name: SecretName, value: string): Promise<void>
   openExternal(url: string): Promise<void>
+  /** Asks for a folder to look for plugins in: a plugin itself, or a folder of plugins. */
+  addPluginFolder(): Promise<void>
+  removePluginFolder(folder: string): Promise<void>
+  setPluginEnabled(id: string, enabled: boolean): Promise<void>
+  /** Remember where pieces were dragged to. With null, every piece goes back to where its plugin put it. */
+  setPluginLayout(layout: Record<string, PieceSpot> | null): Promise<void>
+  /** Looks through the plugin folders again, for one that was added or changed. */
+  rescanPlugins(): Promise<void>
+  /** Runs the checks of one plugin again, or of all of them: for after you installed or signed in to what it needs. */
+  checkPlugins(pluginId?: string): Promise<void>
+  /** What a plugin is told about the thread or project it is shown for. */
+  pluginContext(at: PlaceRef): Promise<unknown>
+  /** Runs one of a plugin's own named commands for one of its pages, and gives back what it printed. */
+  pluginRun(pluginId: string, command: string, input: unknown, at: PlaceRef): Promise<unknown>
+  /** What the plugins in use add to a project's page. */
+  projectSections(projectId: string): Promise<LinkGroup[]>
 }
 
 /** A project and everything it is inside, the top one first. */
@@ -693,6 +915,7 @@ export interface ResolvedConfig {
   copyFiles: string
   setup: string
   tidy: boolean
+  pluginsOff: string[]
   /** Every level's standing instructions, the top one first. */
   instructions: { from: string; text: string }[]
   jira: boolean
@@ -711,6 +934,7 @@ export function resolveConfig(projects: Project[], settings: Settings, id: strin
     copyFiles: '',
     setup: '',
     tidy: true,
+    pluginsOff: [],
     instructions: [],
     jira: true,
     github: true,
@@ -732,6 +956,7 @@ export function resolveConfig(projects: Project[], settings: Settings, id: strin
     take('copyFiles')
     take('setup')
     take('tidy')
+    take('pluginsOff')
     take('jira')
     take('github')
     if (config.instructions?.trim()) out.instructions.push({ from: project.name, text: config.instructions.trim() })

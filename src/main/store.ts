@@ -17,7 +17,8 @@ const DEFAULT_SETTINGS: Settings = {
   terminalShell: '',
   branchPrefix: 'aide/',
   jira: { enabled: false, baseUrl: '', auth: 'cloud', email: '', hasToken: false },
-  github: { enabled: false, hasToken: false }
+  github: { enabled: false, hasToken: false },
+  plugins: { folders: [], off: [], layout: {} }
 }
 
 /** Shape of a thread saved before threads could span several repositories. */
@@ -100,13 +101,14 @@ export class Store {
       ...DEFAULT_SETTINGS,
       ...saved,
       jira: { ...DEFAULT_SETTINGS.jira, ...(saved.jira ?? {}), hasToken: Boolean(this.secrets.jira) },
-      github: { ...DEFAULT_SETTINGS.github, ...(saved.github ?? {}), hasToken: Boolean(this.secrets.github) }
+      github: { ...DEFAULT_SETTINGS.github, ...(saved.github ?? {}), hasToken: Boolean(this.secrets.github) },
+      plugins: { folders: [...(saved.plugins?.folders ?? [])], off: [...(saved.plugins?.off ?? [])], layout: { ...(saved.plugins?.layout ?? {}) } }
     }
     // "Allow all" became the default. Settings saved before that hold the old default, which nobody picked.
     if (!settings.modeChosen && saved.defaultPermissionMode === 'acceptEdits') settings.defaultPermissionMode = 'bypassPermissions'
     // The open-thread limit is gone; drop it from files saved by earlier versions.
     delete (settings as unknown as Record<string, unknown>).wipLimit
-    return { projects, repos, threads, settings, models: raw.models ?? [] }
+    return { projects, repos, threads, settings, models: raw.models ?? [], plugins: [] }
   }
 
   /** Brings a thread saved by an older version up to the current shape. */
@@ -161,8 +163,8 @@ export class Store {
   flush(): void {
     clearTimeout(this.timer)
     const tmp = this.file + '.tmp'
-    // Plan usage is read fresh every time the app runs.
-    fs.writeFileSync(tmp, JSON.stringify({ ...this.state, usage: undefined }, null, 2))
+    // Plan usage and the plugins are read fresh every time the app runs.
+    fs.writeFileSync(tmp, JSON.stringify({ ...this.state, usage: undefined, plugins: undefined }, null, 2))
     fs.renameSync(tmp, this.file)
   }
 

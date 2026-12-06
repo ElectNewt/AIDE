@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { FileChange, LinkGroup, LinkItem, Skill, Thread, ThreadRepo } from '../../../shared/types'
-import { allowedLabel, projectChain } from '../../../shared/types'
+import type { FileChange, LinkGroup, LinkItem, PlacedPiece, Skill, Thread, ThreadRepo } from '../../../shared/types'
+import { allowedLabel, pluginNeeds, projectChain } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { ago, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
+import { dragHandle, DropSlot, PluginFrame, PluginNeeds, useDrop, usePieces } from './PluginTabs'
+import type { Place } from './PluginTabs'
 import { UsageBar, useNow } from './Sidebar'
 
 const STATUS_MARK: Record<FileChange['status'], string> = {
@@ -46,20 +48,28 @@ function Head({
   open,
   toggle,
   children,
-  after
+  after,
+  handle
 }: {
   open: boolean
   toggle: () => void
   children: React.ReactNode
   after?: React.ReactNode
+  /** For a section that can be dragged somewhere else: what makes its heading the handle. */
+  handle?: ReturnType<typeof dragHandle>
 }): React.JSX.Element {
   return (
-    <h4>
+    <h4 className={handle ? 'movable' : undefined} title={handle ? 'Drag it to put this section somewhere else' : undefined} {...handle}>
       <span className="clickable" role="button" aria-expanded={open} title={open ? 'Fold away' : 'Show'} onClick={toggle}>
         {children}
         <span className="chev">{open ? '▾' : '▸'}</span>
       </span>
       {after}
+      {handle && (
+        <span className="grip" aria-hidden>
+          ⠿
+        </span>
+      )}
     </h4>
   )
 }
@@ -197,6 +207,68 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
           {others.map((item) => (
             <TicketRow key={item.id} item={item} small />
           ))}
+          {group?.error && <p className="link-error">{group.error}</p>}
+        </>
+      )}
+    </section>
+  )
+}
+
+/* ---------- plugins: sections of your own, each where its plugin puts it ---------- */
+
+/**
+ * One section a plugin adds, to a thread's side panel or to a project's page:
+ * a small page of the plugin's own, or the rows its command printed.
+ */
+export function PieceSection({
+  at,
+  entry,
+  all,
+  group
+}: {
+  at: Place
+  entry: PlacedPiece
+  /** Every section shown here, in order: what this one can be dragged among. */
+  all: PlacedPiece[]
+  group?: LinkGroup
+}): React.JSX.Element {
+  const [open, toggle] = useFold(`plugin:${entry.key}`, true)
+  const drop = useDrop(all, entry.piece.spot, entry.key)
+  // A plugin that lacks something it needs says what, where its section would be.
+  const needs = pluginNeeds(entry.plugin).length > 0
+  const items = needs ? [] : (group?.items ?? [])
+  return (
+    <section className={`panel-section ${entry.piece.page ? 'framed' : ''} ${drop.over ? (drop.after ? 'drop-after' : 'drop-before') : ''}`} {...drop.handlers}>
+      <Head open={open} toggle={toggle} handle={dragHandle(entry)}>
+        {entry.piece.title}
+        {items.length > 0 && <span className="count">{items.length}</span>}
+      </Head>
+      {open && needs && <PluginNeeds plugin={entry.plugin} />}
+      {open && !needs && entry.piece.page && <PluginFrame at={at} entry={entry} />}
+      {open && !needs && !entry.piece.page && (
+        <>
+          {items.map((item) => {
+            const body = (
+              <>
+                <span className="ticket-line">
+                  {item.label && <span className="ticket-key">{item.label}</span>}
+                  {item.status && <span className={`pill tone-${item.tone ?? 'neutral'}`}>{item.status}</span>}
+                </span>
+                {item.title && <span className="ticket-title">{item.title}</span>}
+                {item.meta && <span className="link-meta">{item.meta}</span>}
+              </>
+            )
+            return item.url ? (
+              <button key={item.id} className="ticket-row small" title="Open it in the browser" onClick={() => void attempt(api.openExternal(item.url))}>
+                {body}
+              </button>
+            ) : (
+              <div key={item.id} className="ticket-row small plain">
+                {body}
+              </div>
+            )
+          })}
+          {group && !items.length && !group.error && <p className="muted small">Nothing to show here.</p>}
           {group?.error && <p className="link-error">{group.error}</p>}
         </>
       )}
@@ -901,7 +973,14 @@ function Note({ thread }: { thread: Thread }): React.JSX.Element {
  * and changed files, and the Claude Code session behind it.
  */
 export function ContextPanel({ thread }: { thread: Thread }): React.JSX.Element {
-  const integrations = useStore((s) => s.settings.jira.enabled || s.settings.github.enabled)
+  const integrations = useStore(
+    (s) =>
+      s.settings.jira.enabled ||
+      s.settings.github.enabled ||
+      s.plugins.some((plugin) => plugin.enabled && !plugin.error && plugin.pieces.some((piece) => piece.place === 'thread' && piece.command))
+  )
+  // What your plugins add to this panel, each at the spot its plugin gives it.
+  const sections = usePieces({ thread }, 'section')
   const known = useStore((s) => s.links[thread.id])
   const groups = integrations ? (known ?? NO_GROUPS) : NO_GROUPS
 
@@ -918,16 +997,39 @@ export function ContextPanel({ thread }: { thread: Thread }): React.JSX.Element 
     }
   }, [thread.id, integrations])
 
+  // What your plugins add at one spot, and after it the place to drop a section that is being dragged there.
+  const added = (spot: string): React.JSX.Element[] => [
+    ...sections
+      .filter((entry) => entry.piece.spot === spot)
+      .map((entry) => (
+        <PieceSection
+          key={entry.key}
+          at={{ thread }}
+          entry={entry}
+          all={sections}
+          group={groups.find((group) => group.integration === `plugin:${entry.plugin.id}:${entry.piece.id}`)}
+        />
+      )),
+    <DropSlot key={`drop:${spot}`} all={sections} spot={spot} />
+  ]
+
   return (
     <aside className="context">
+      {added('top')}
       <Recap thread={thread} />
       <Overlaps thread={thread} />
       <Plan thread={thread} />
+      {added('after-summary')}
       <Feature thread={thread} groups={groups} loaded={Boolean(known)} />
+      {added('after-feature')}
       <Projects thread={thread} groups={groups} />
+      {added('after-repositories')}
       <Session thread={thread} />
+      {added('after-session')}
       <Skills thread={thread} />
+      {added('after-skills')}
       <Mcp thread={thread} />
+      {added('bottom')}
     </aside>
   )
 }

@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Effort, PermissionMode, Project, ProjectConfig, Thread, TicketPreview } from '../../../shared/types'
+import type { Effort, LinkGroup, PermissionMode, Project, ProjectConfig, Thread, TicketPreview } from '../../../shared/types'
 import { EFFORTS, projectChain, projectSubtree, resolveConfig, ticketOf } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { ago, bucketOf, modelName, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
 import { Icon, StateIcon, ThreadKey } from './icons'
+import { PieceSection } from './ContextPanel'
 import { MODES, ModelOptions } from './Pickers'
+import { DropSlot, PluginPages, PluginSwitches, TabStrip, usePieces } from './PluginTabs'
 import { StatusMark, useNow } from './Sidebar'
 
 /** A text setting that is saved when you leave the field, and inherited again when you empty it. */
@@ -173,12 +175,71 @@ interface Level {
  * for the work under it. Whatever it leaves open comes from the project it is
  * inside, and at the top from Settings.
  */
+/**
+ * What the commands of this project's sections printed, kept current while
+ * the project's page is open.
+ */
+function useProjectGroups(project: Project, wanted: boolean): LinkGroup[] {
+  const plugins = useStore((s) => s.plugins)
+  const [groups, setGroups] = useState<LinkGroup[]>([])
+  useEffect(() => {
+    if (!wanted) return setGroups([])
+    let current = true
+    const ask = (): void =>
+      void api.projectSections(project.id).then(
+        (found) => current && setGroups(found),
+        () => undefined
+      )
+    ask()
+    const timer = setInterval(ask, 30_000)
+    return () => {
+      current = false
+      clearInterval(timer)
+    }
+  }, [project.id, project.ticket, wanted, plugins])
+  return groups
+}
+
 export function ProjectPage({ project }: { project: Project }): React.JSX.Element {
+  // What your plugins add to this project: pages of their own beside its overview.
+  const tabs = usePieces({ project }, 'page')
+  // And the sections they add to the overview, each at the spot its plugin gives it.
+  const sections = usePieces({ project }, 'section')
+  const groups = useProjectGroups(
+    project,
+    sections.some((entry) => entry.piece.command)
+  )
+  // What your plugins add at one spot, and after it the place to drop a section that is being dragged there.
+  const added = (spot: string): React.JSX.Element => {
+    const here = sections.filter((entry) => entry.piece.spot === spot)
+    return (
+      <>
+        {here.length > 0 && (
+          <div className="pp-sections">
+            {here.map((entry) => (
+              <PieceSection
+                key={entry.key}
+                at={{ project }}
+                entry={entry}
+                all={sections}
+                group={groups.find((group) => group.integration === `plugin:${entry.plugin.id}:${entry.piece.id}`)}
+              />
+            ))}
+          </div>
+        )}
+        <DropSlot all={sections} spot={spot} />
+      </>
+    )
+  }
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  const picked = useStore((s) => s.pluginTab[project.id] ?? null)
+  const tab = tabs.some((entry) => entry.key === picked) ? picked : null
   const projects = useStore((s) => s.projects)
   const repos = useStore((s) => s.repos)
   const threads = useStore((s) => s.threads)
   const settings = useStore((s) => s.settings)
   const models = useStore((s) => s.models)
+  const plugins = useStore((s) => s.plugins).filter((plugin) => plugin.enabled && !plugin.error)
   const now = useNow()
   const [name, setName] = useState(project.name)
   useEffect(() => setName(project.name), [project.name])
@@ -246,6 +307,9 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
 
   return (
     <div className="project-page">
+      {tabs.length > 0 && <TabStrip first={project.name} tabs={tabs} active={tab} onPick={(key) => useStore.getState().setPluginTab(project.id, key)} actions={setSlot} />}
+      <PluginPages key={project.id} at={{ project }} tabs={tabs} active={tab} slot={slot} />
+      {!tab && <div className="pp-scroll">
       <div className="pp-inner">
         {chain.length > 1 && (
           <div className="pp-crumbs">
@@ -277,6 +341,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
         </div>
 
         <TicketCard project={project} />
+        {added('top')}
 
         <h3 className="settings-sub">
           Threads {live.length > 0 && <span className="count">{live.length}</span>}
@@ -320,6 +385,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           })}
           {!live.length && <p className="muted small">Nothing in progress here.{done > 0 && ` ${done} finished.`}</p>}
         </div>
+        {added('after-threads')}
 
         <h3 className="settings-sub">Configuration</h3>
         <p className="muted small">
@@ -476,6 +542,32 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           </div>
         )}
 
+        {plugins.length > 0 && (
+          <div className="field">
+            <span>
+              Plugins used here{' '}
+              {config.pluginsOff ? (
+                <button className="link small" title="Use what the project above uses" onClick={() => set({ pluginsOff: null })}>
+                  as in {parent ? parent.name : 'Settings'}
+                </button>
+              ) : (
+                above.from.pluginsOff && <span className="muted small">from {above.from.pluginsOff}</span>
+              )}
+            </span>
+            <div className="pp-plugins">
+              <PluginSwitches
+                plugins={plugins}
+                off={config.pluginsOff ?? above.pluginsOff}
+                hidden={settings.plugins.off}
+                onChange={(key, on) => {
+                  const off = config.pluginsOff ?? above.pluginsOff
+                  set({ pluginsOff: on ? off.filter((known) => known !== key) : [...off.filter((known) => known !== key), key] })
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         <div className="field">
           <span>Standing instructions for the agent</span>
           {above.instructions.map((level) => (
@@ -492,12 +584,15 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           />
         </div>
 
+        {added('bottom')}
+
         <div className="pp-foot">
           <button className="btn danger small" title="Removes this project. Sub-projects move up one level; threads must be moved or deleted first." onClick={() => void remove()}>
             Remove this project
           </button>
         </div>
       </div>
+      </div>}
     </div>
   )
 }

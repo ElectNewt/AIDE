@@ -128,6 +128,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   are in, and both threads count as seen.
 - **Links to the outside world.** Optional integrations, switched on in Settings, show a thread's ticket and pull requests in
   its panel. See below.
+- **Plugins of your own.** A folder with a small manifest adds pages and sections of your own to a project
+  or to a thread, each a piece you can have or leave out. No server, and AIDE itself does not change. See
+  below.
 
 ## Integrations
 
@@ -159,6 +162,470 @@ belong to.
 
 To add another system, implement the small `Integration` interface in `src/main/integrations/types.ts` and
 register it in `src/main/integrations/index.ts`; the panel renders whatever it returns.
+
+## Plugins
+
+A plugin adds things of your own to AIDE without changing AIDE: tools you use that AIDE knows nothing
+about, such as a log search, a dashboard, a board for an epic. This part says how to make one, from an
+empty folder to a plugin your team shares.
+
+- [What a plugin is](#what-a-plugin-is)
+- [Your first plugin, step by step](#your-first-plugin-step-by-step)
+- [While you work on it](#while-you-work-on-it)
+- [Keeping and sharing a plugin](#keeping-and-sharing-a-plugin)
+- [Using plugins](#using-plugins)
+- [Reference](#reference)
+
+[`examples/plugin`](examples/plugin) is a working plugin with one of each kind of piece, to read or to
+copy from.
+
+### What a plugin is
+
+A folder with a file named `aide-plugin.json` in it, the manifest, and beside it the files the manifest
+names. There is nothing to install, to build or to keep running:
+
+- a plugin's **pages** are plain HTML, CSS and JavaScript files, which AIDE reads from the folder;
+- a plugin's **commands** are programs AIDE starts when it needs them (node, python, a shell script,
+  anything you can run in a terminal). A command prints its answer and ends.
+
+**Where AIDE looks for plugins**
+
+- `.aide/plugins/` in your home folder, one folder per plugin: `C:\Users\you\.aide\plugins\todos\` on
+  Windows, `~/.aide/plugins/todos/` on macOS.
+- Any folder you add under Settings → Plugins → *Add a folder…*. It can be a plugin itself, or hold
+  several, one per subfolder.
+
+The folder's name is how AIDE knows the plugin, so keep it once people use it.
+
+**What a plugin can add.** Four kinds of piece. A plugin has only the ones its manifest lists, and each is
+a piece of its own:
+
+| | on a project or sub-project | in a thread |
+|---|---|---|
+| a full page | `project.pages`: a tab beside the project's overview | `thread.pages`: a tab beside the conversation |
+| a section | `project.sections`: a card on the project's overview | `thread.sidebar`: a section of the side panel |
+
+The thread ones are for work on one ticket. The project ones are for work that is about an epic or an
+initiative more than about one ticket.
+
+**What a piece shows.** One of three things:
+
+| it shows | where | you write |
+|---|---|---|
+| a list of rows | sections | a `command` that prints the rows as JSON |
+| a page of your own | full pages and sections | a `page`: an HTML file, which can ask AIDE what it is shown for and run your commands |
+| a web page | full pages | a `url`, with the ticket, the branch and the like filled in |
+
+### Your first plugin, step by step
+
+This makes **TODOs**: the `TODO` lines in the code a thread works on, first as a section in the side
+panel, then as a page, then for a whole project. It needs node and git, which AIDE needs anyway. The
+whole plugin is four small files.
+
+**1. Make the folder and the manifest.** Make the folder `.aide/plugins/todos` in your home folder and
+put this in it as `aide-plugin.json`:
+
+```json
+{
+  "name": "TODOs",
+  "description": "The TODO lines in the code you are working on",
+  "thread": {
+    "sidebar": [{ "title": "TODOs", "command": "node todos.mjs", "every": 60 }]
+  }
+}
+```
+
+It says: in a thread's side panel, add a section called TODOs; its rows are what `node todos.mjs` prints;
+what it printed stays good for 60 seconds.
+
+**2. Write the command.** Beside the manifest, as `todos.mjs`:
+
+```js
+// Prints the TODO lines in the repositories AIDE tells it about.
+import { execFileSync } from 'node:child_process'
+
+// What this is shown for comes in as JSON on standard input.
+let text = ''
+for await (const chunk of process.stdin) text += chunk
+const context = JSON.parse(text)
+const limit = context.input?.limit ?? 20
+
+const rows = []
+for (const repo of context.repos) {
+  let found = ''
+  try {
+    found = execFileSync('git', ['-C', repo.worktree, 'grep', '-n', '-I', 'TODO'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  } catch {
+    // git grep ends with an error when it finds nothing.
+  }
+  for (const line of found.split('\n').filter(Boolean)) {
+    const [file, number, ...rest] = line.split(':')
+    rows.push({ label: repo.name, title: rest.join(':').trim(), meta: `${file}:${number}` })
+  }
+}
+
+// The answer goes out as JSON on standard output.
+console.log(JSON.stringify(rows.slice(0, limit)))
+```
+
+That is all a command is: AIDE starts it in the plugin's folder and writes what the section is shown for
+on its standard input (which thread, which ticket, which repositories and where their files are; the
+whole list is under [What a command is told](#what-a-command-is-told)). The command prints a JSON list of
+rows and ends. It can be in any language, and it can call anything: a web service, a command line tool, a
+database.
+
+You can run it yourself before AIDE does, in PowerShell or a macOS terminal, from the plugin's folder:
+
+```
+echo '{"repos":[{"name":"mine","worktree":"C:/path/to/a/repository"}]}' | node todos.mjs
+```
+
+**3. See it in AIDE.** Open Settings → Plugins and press *Look again*. TODOs is listed, with its one piece
+under "In a thread → Side panel". Open a thread: the side panel has a TODOs section, under Repositories.
+If the manifest has a mistake, the plugin is listed with a message that says what and where.
+
+**4. Add a full page.** A section has room for a few rows. A page has the whole space of the thread. Add
+the page to the manifest, and name the command so the page may run it:
+
+```json
+{
+  "name": "TODOs",
+  "description": "The TODO lines in the code you are working on",
+  "thread": {
+    "sidebar": [{ "title": "TODOs", "command": "node todos.mjs", "every": 60 }],
+    "pages": [{ "title": "TODOs", "page": "todos.html" }]
+  },
+  "commands": { "find": "node todos.mjs" }
+}
+```
+
+`todos.html`:
+
+```html
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!-- AIDE's own colours and type, light and dark. -->
+    <link rel="stylesheet" href="/_aide/style.css" />
+  </head>
+  <body>
+    <div class="row">
+      <h1 id="title" class="grow">TODOs</h1>
+      <button id="again">Look again</button>
+    </div>
+    <p id="state" class="muted small"></p>
+    <table id="rows"></table>
+    <script src="todos.js"></script>
+  </body>
+</html>
+```
+
+`todos.js`:
+
+```js
+const rows = document.getElementById('rows')
+const state = document.getElementById('state')
+
+async function load() {
+  state.textContent = 'Looking…'
+  try {
+    // What the page is shown for: a thread, or a project.
+    const context = await aide.context()
+    const where = context.thread ? context.thread.title : context.project.join(' › ')
+    document.getElementById('title').textContent = `TODOs · ${where}`
+
+    // Runs "find" from the manifest's commands and gives back what it printed.
+    const found = await aide.run('find', { limit: 200 })
+    rows.replaceChildren()
+    for (const item of found) {
+      const row = rows.insertRow()
+      row.insertCell().textContent = item.label
+      row.insertCell().textContent = item.title
+      const file = row.insertCell()
+      file.textContent = item.meta
+      file.className = 'mono muted'
+    }
+    state.textContent = found.length ? `${found.length} found` : 'None here.'
+  } catch (error) {
+    // Show what went wrong on the page itself.
+    state.textContent = error.message
+  }
+}
+
+document.getElementById('again').addEventListener('click', load)
+// A ticket or a branch that came later, or another look: load again.
+aide.onContext(load)
+load()
+```
+
+The page is an ordinary web page, with two things from AIDE. The style sheet `/_aide/style.css` gives it
+AIDE's look, so it reads as a part of the app. And `window.aide` is how it talks to AIDE:
+`aide.context()` says what it is shown for, and `aide.run('find', …)` runs the command named `find` in
+the manifest and gives back what it printed. A page cannot read your files or call a service that needs a
+token by itself; its commands do that for it. The same `todos.mjs` serves the section and the page here:
+what the page passes to `aide.run` reaches the command as `input`.
+
+Press *Look again* in Settings → Plugins. The thread now has a TODOs tab beside Conversation.
+
+**5. The same for a project.** On a project's page a command is told about the project's repositories
+instead of a thread's, so the same files work there. Add the project pieces:
+
+```json
+  "project": {
+    "sections": [{ "title": "TODOs", "command": "node todos.mjs", "every": 300 }],
+    "pages": [{ "title": "TODOs", "page": "todos.html" }]
+  },
+```
+
+A project and the projects inside it now have a TODOs card on their overview and a TODOs tab.
+
+**6. Say what it needs.** This plugin does not work without git. A plugin lists what it needs as
+`checks`, so that someone who lacks one is told what to do instead of seeing an error:
+
+```json
+  "checks": [{ "title": "git", "command": "git --version", "fix": "Install git, then check again." }]
+```
+
+A check passes when its command ends without an error. For a tool you sign in to, check that too, in
+order: first that it is installed (`gh --version`), then that you are signed in (`gh auth status`).
+
+The finished manifest:
+
+```json
+{
+  "name": "TODOs",
+  "description": "The TODO lines in the code you are working on",
+  "thread": {
+    "sidebar": [{ "title": "TODOs", "command": "node todos.mjs", "every": 60 }],
+    "pages": [{ "title": "TODOs", "page": "todos.html" }]
+  },
+  "project": {
+    "sections": [{ "title": "TODOs", "command": "node todos.mjs", "every": 300 }],
+    "pages": [{ "title": "TODOs", "page": "todos.html" }]
+  },
+  "commands": { "find": "node todos.mjs" },
+  "checks": [{ "title": "git", "command": "git --version", "fix": "Install git, then check again." }]
+}
+```
+
+From here, a plugin for a service of yours is the same shape: a command that asks the service and prints
+rows or data, and a page where rows are not enough. A service that already has a good web page for a
+ticket or a branch needs no code at all: a full page with a `url` shows it in a tab (see
+[What a piece shows](#what-a-piece-shows)).
+
+### While you work on it
+
+What you have to do after a change:
+
+| you changed | to see it |
+|---|---|
+| `aide-plugin.json` | Settings → Plugins → *Look again* (or start AIDE again) |
+| a page shown in a tab | the reload button at the far end of the tabs |
+| a page shown in a section | fold the section away and open it again |
+| a section's command | nothing: it runs again once what it printed is older than its `every` |
+| a command a page runs | nothing: it is started afresh every time the page calls it |
+
+When something is not right:
+
+| you see | what it is |
+|---|---|
+| The plugin is not listed in Settings → Plugins | Its folder is not in `.aide/plugins` or in a folder you added, or the file is not named `aide-plugin.json`. Press *Look again* after you fix it. |
+| The plugin is listed with a message under its name | A mistake in the manifest. The message names the entry and what is wrong with it. |
+| A piece says the plugin "needs" something | One of its `checks` does not pass. Do what its `fix` says, then *Check again*. |
+| A section shows "Its command ended with an error" | The command failed or did not print JSON. Run it yourself in a terminal as in step 2 and read what it says. |
+| A page shows nothing | An error in its script. Catch errors and write them on the page, as `todos.js` does. |
+| `aide` is not defined | `window.aide` exists only in a plugin's own pages (`page`), not in a web page shown by `url`. |
+
+### Keeping and sharing a plugin
+
+A plugin is only a folder, so keep it wherever you keep code: a repository of its own, private if it is
+about your company's tools. To use it on another computer, or to give it to a colleague:
+
+1. Clone the repository anywhere.
+2. In AIDE: Settings → Plugins → *Add a folder…*, and pick the clone.
+
+A repository can hold several plugins, one per subfolder. Add the repository's folder once and all of
+them are found, and a new one appears after `git pull` and *Look again*.
+
+Three things that make a shared plugin pleasant:
+
+- **No secrets in it.** A command runs as you, so it can use what is already on your computer: a command
+  line tool you are signed in to, or a token in an environment variable. Add a check that says what to do
+  when that is missing.
+- **Checks for everything it calls**, so a colleague who lacks a tool reads "Install X" and not a stack
+  trace.
+- **Small pieces.** Everyone switches the pieces they want on or off and puts them where they like, so
+  several small pieces serve people better than one page with everything.
+
+### Using plugins
+
+**Having a piece or not.** Settings → Plugins lists every plugin with its pieces, each with a switch of
+its own: a plugin's side panel section without its page, say. A project's page has the same switches for
+that project and what is inside it.
+
+**Where a piece sits** is for whoever uses it to decide: drag a tab among the tabs, or a section by its
+heading to another place in the side panel or on the project's page. While you drag, lines show where it
+can go. AIDE remembers it for you, on this computer. Settings → Plugins has the way back to where the
+plugins put their pieces.
+
+**What a plugin needs** is shown in Settings → Plugins, every check with how it stands. AIDE runs the
+checks when it starts, when you come back to its window, and on *Check again*. While one does not pass,
+the plugin's pieces show what is missing and the fix instead of failing.
+
+**Trust.** A plugin's commands run on your computer as you, like any script you start yourself, so add
+only plugins you trust. Its pages are served from its folder and nothing outside it, cannot reach AIDE
+beyond `window.aide`, and a link in them to another site opens in your browser.
+
+### Reference
+
+#### The manifest
+
+`aide-plugin.json`, in the plugin's folder:
+
+| field | what it is |
+|---|---|
+| `name` | What the plugin is called in AIDE. The folder's name if you leave it out. |
+| `description` | One line, shown beside the name in Settings. |
+| `project.pages` | Full pages for a project or sub-project. |
+| `project.sections` | Sections on a project's overview. |
+| `thread.pages` | Full pages for a thread. |
+| `thread.sidebar` | Sections in a thread's side panel. |
+| `commands` | Commands the plugin's own pages may run, as `"name": "command line"`. |
+| `checks` | What the plugin needs before it can work. |
+
+An entry in one of the four lists:
+
+| field | for | what it is |
+|---|---|---|
+| `title` | all | The name on the tab or the section's heading. |
+| `page` | all | An HTML file in the plugin's folder. |
+| `url` | full pages | A web address (http or https) to show instead of a page of your own. |
+| `command` | sections | A command that prints the section's rows, instead of a page. |
+| `every` | sections with a `command` | For how many seconds what it printed stays good. 300 if you leave it out, 30 at least. |
+| `height` | sections with a `page` | How tall the section is, in pixels. 240 if you leave it out, between 60 and 1200. |
+| `position` | all | Where the piece starts out; see [Where a piece starts out](#where-a-piece-starts-out). |
+
+Each entry has a `title` and one of `page`, `url` and `command`.
+
+An entry of `checks`: `title`, a `command` that ends without an error when the thing is there, and `fix`,
+which says what to do when it is not. They run in the order given, each with 15 seconds to answer, and
+one that does not pass stops the ones after it.
+
+#### What a piece shows
+
+- `page`: a page of the plugin's own, an HTML file in its folder with whatever scripts and styles it needs
+  beside it. It is shown as a part of AIDE, without a browser's bar. A full page and a section are
+  different designs, so give each its own file: the section's is small, as tall as its `height`, and
+  needs no title of its own because AIDE shows the section's. The page sees AIDE as `window.aide`
+  (below).
+- `url` (full pages only): a web page instead. `{ticket}`, `{ticketTitle}`, `{epic}`, `{issue}`,
+  `{branch}`, `{repo}`, `{repos}`, `{thread}`, `{project}`, `{since}`, `{sinceMs}`, `{now}` and `{nowMs}` in
+  it are filled in, for example `https://dash.example.com/d/api?var-branch={branch}`. `{epic}` is the
+  ticket of the nearest project that has one; on a project `{ticket}` is that too. Each plugin has storage
+  of its own, so you sign in to the site once. A web page gets nothing of AIDE.
+- `command` (sections only): a list instead of a page. The command runs in the plugin's folder, only for
+  what is on screen, and has 20 seconds to answer. It prints a JSON list of rows (below).
+
+#### `window.aide`, in a plugin's own pages
+
+| call | what it does |
+|---|---|
+| `await aide.context()` | Gives what the page is shown for: the same as [what a command is told](#what-a-command-is-told), without `input`. |
+| `aide.onContext(fn)` | Calls `fn(context)` when that changes: a ticket or a branch that came later, the light or dark look. |
+| `await aide.run(name, input)` | Runs the command of that name from `commands` and gives back what it printed, as a value where it is JSON and as text where it is not. `input` is anything you want to pass. The command has 60 seconds. If it fails, the call throws with what the command said. |
+| `aide.open(url)` | Opens a web address in your browser. |
+
+`aide.run` is how a page reaches a service that needs a token or does not allow requests from a web
+page: the command does the request.
+
+#### The look: `/_aide/style.css`
+
+Link it in a page and the page has AIDE's colours and type, and follows the light and dark look. Plain
+elements are styled already: headings, paragraphs, links, `button` (add `class="primary"` for the main
+one), `input`, `select`, `textarea`, `table`, `code` and `pre`. A few classes on top:
+
+| class | what it does |
+|---|---|
+| `muted`, `small`, `mono` | quiet colour, small type, fixed-width type |
+| `row`, `grow` | things side by side; the one with `grow` takes the room that is left |
+| `card` | a bordered box |
+| `pill`, with `progress`, `done`, `warn` or `danger` | a small rounded label in the colour of that state |
+
+For colours of your own use the variables it defines, such as `var(--text)`, `var(--muted)`,
+`var(--border)`, `var(--accent)`, `var(--panel)`, so they follow light and dark too.
+
+#### The rows a section's command prints
+
+A JSON list, or an object with the list as `items`. At most 50 rows are shown. Each row has any of:
+
+| field | what it is |
+|---|---|
+| `label` | Short, shown first: a key, a name. |
+| `title` | The main line. A row needs this or a `label`. |
+| `status` | A small pill: "open", "firing", "3 failed". |
+| `tone` | The pill's colour: `neutral`, `progress`, `done`, `warn` or `danger`. |
+| `meta` | A quiet last line. |
+| `url` | An http(s) address makes the row a link, opened in your browser. |
+
+```json
+[
+  { "label": "api", "title": "High error rate on checkout", "status": "firing", "tone": "danger", "meta": "since 14:02", "url": "https://alerts.example.com/123" },
+  { "label": "web", "title": "Slow first paint", "status": "resolved", "tone": "done" }
+]
+```
+
+#### What a command is told
+
+Every command, a section's or one a page runs, gets this as JSON on its standard input:
+
+```json
+{
+  "place": "thread",
+  "theme": "light",
+  "project": ["shop", "Checkout"],
+  "projectTicket": { "key": "SHOP-400", "title": "New checkout", "status": "In Progress", "url": "…" },
+  "thread": {
+    "id": "…",
+    "title": "Checkout returns 502",
+    "goal": "…",
+    "state": "open",
+    "ticket": "SHOP-482",
+    "ticketTitle": "…",
+    "issue": null,
+    "branch": "aide/SHOP-482-…",
+    "createdAt": "2026-01-15T09:30:00.000Z",
+    "pullRequests": [{ "url": "…", "state": "open" }]
+  },
+  "repos": [{ "name": "api", "path": "…", "worktree": "…", "branch": "aide/SHOP-482-…" }],
+  "pullRequests": [{ "url": "…", "state": "open" }],
+  "input": { "limit": 200 }
+}
+```
+
+- `place` is `"thread"` or `"project"`.
+- `project` is the names from the top project down to the one this is in.
+- `projectTicket` is the ticket of the nearest project that has one (an epic, say), or `null`.
+- `repos`: `path` is your own checkout of the repository and `worktree` is where this thread's files are.
+  Read the code from `worktree`.
+- `input` is what a page passed to `aide.run`; a section's command has none.
+- On a project, `thread` is `null`, `repos` are the project's repositories, and `threads` lists the
+  threads inside it, each like `thread` above.
+
+The same is in the environment for a quick script: `AIDE_THREAD` (the thread's id), `AIDE_TICKET`,
+`AIDE_BRANCH` and `AIDE_PROJECT` (the names joined with `/`).
+
+A command runs in the plugin's folder, so it can read files beside it by a relative name.
+
+#### Where a piece starts out
+
+Everyone can drag a piece to where they want it. `position` is only where it is before that:
+
+- a full page: a number, its place among the tabs after the first one. Lower comes first.
+- a project section: `top` (under the project's ticket; this is where it goes if you leave it out),
+  `after-threads` or `bottom`.
+- a side panel section: `top`, `after-summary`, `after-feature`, `after-repositories` (if you leave it
+  out), `after-session`, `after-skills` or `bottom`.
 
 ## Requirements
 
