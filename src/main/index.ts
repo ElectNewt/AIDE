@@ -31,6 +31,7 @@ import * as github from './integrations/github'
 import type { IntegrationContext } from './integrations/types'
 import * as plugins from './plugins'
 import { PLUGIN_STYLE } from './pluginStyle'
+import * as updates from './updates'
 import * as prepare from './prepare'
 import { isInside, pathKey, syncRepos } from './projects'
 import { Store } from './store'
@@ -1339,6 +1340,19 @@ const api: Api = {
     await agents.refreshUsage(15_000)
   },
 
+  async checkUpdate() {
+    await updates.check()
+  },
+
+  async applyUpdate() {
+    // A moment for the window to say that it closes and comes back.
+    await updates.apply(() => setTimeout(() => app.quit(), 1500))
+  },
+
+  async clearUpdateNote() {
+    updates.clearNote()
+  },
+
   async send(threadId, text, images) {
     const thread = requireThread(threadId)
     const attached = attachments.existing(threadId, images)
@@ -1958,6 +1972,10 @@ void app.whenReady().then(() => {
   store = new Store()
   store.state.plugins = plugins.scan(store.state.settings.plugins)
   void checkPlugins()
+  store.state.update = updates.start((update) => {
+    store.state.update = update
+    emit({ type: 'update', update })
+  }, app.getPath('userData'))
   // A page in a plugin tab may open a window of its own, as sign-in pages do; it gets the same plain-web-page terms.
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return

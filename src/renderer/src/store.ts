@@ -16,7 +16,8 @@ import type {
   Skill,
   Theme,
   Thread,
-  ThreadFile
+  ThreadFile,
+  UpdateState
 } from '../../shared/types'
 import { disposeTerminal, retheme, routeTerminal } from './terminals'
 
@@ -40,7 +41,7 @@ export const api = new Proxy({} as Api, {
 
 export const isMac = window.aide.platform === 'darwin'
 
-export type Dialog = 'switcher' | 'settings' | 'park' | 'delete' | 'ship' | null
+export type Dialog = 'switcher' | 'settings' | 'park' | 'delete' | 'ship' | 'update' | null
 
 /** How the sidebar arranges threads: by who has to act, or inside the projects they belong to. */
 export type Grouping = 'status' | 'tree'
@@ -68,6 +69,8 @@ interface UiState {
   models: ModelOption[]
   /** What the Claude account has used of its plan. */
   usage: AccountUsage | null
+  /** Whether there is a newer AIDE to take, for a copy that runs from its own checkout. */
+  update: UpdateState | null
   /** What the integrations know about each thread, kept current by the main process. */
   links: Record<string, LinkGroup[]>
   /** Writing a new thread, in place of a thread or the overview. */
@@ -218,6 +221,7 @@ export const useStore = create<UiState>((set, get) => ({
   dragPiece: null,
   models: [],
   usage: null,
+  update: null,
   links: {},
   composing: false,
   composeIn: null,
@@ -253,6 +257,7 @@ export const useStore = create<UiState>((set, get) => ({
       models: state.models,
       plugins: state.plugins ?? [],
       usage: state.usage ?? null,
+      update: state.update ?? null,
       threads: Object.fromEntries(state.threads.map((t) => [t.id, t]))
     })
     window.aide.onEvent((event) => {
@@ -300,6 +305,9 @@ export const useStore = create<UiState>((set, get) => ({
           break
         case 'plugins':
           set({ plugins: event.plugins })
+          break
+        case 'update':
+          set({ update: event.update })
           break
         case 'usage':
           set({ usage: event.usage })

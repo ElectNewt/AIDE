@@ -11,7 +11,7 @@ import type {
   Thread
 } from '../../../shared/types'
 import { api, attempt, isMac, useStore } from '../store'
-import { BUCKET_LABEL, bucketOf, effortChoices, fullTitle, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
+import { ago, BUCKET_LABEL, bucketOf, effortChoices, fullTitle, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
 import { Badges, ThreadKey } from './icons'
 import { ModelOptions } from './Pickers'
 import { PluginChecks, PluginSwitches } from './PluginTabs'
@@ -723,6 +723,83 @@ function Plugins(): React.JSX.Element {
   )
 }
 
+/** What a newer AIDE brings, and the way to take it. */
+export function UpdateDialog(): React.JSX.Element | null {
+  const update = useStore((s) => s.update)
+  const working = useStore((s) => Object.values(s.threads).filter((thread) => thread.run === 'working').length)
+  if (!update?.can) return null
+  const updating = update.busy === 'updating'
+  const shown = update.changes.slice(0, 12)
+  return (
+    <Modal title="A newer AIDE">
+      {updating && !update.dev ? (
+        <p>AIDE closes now, builds itself again and comes back by itself. That takes a moment.</p>
+      ) : (
+        <>
+          {shown.length > 0 ? (
+            <ul className="update-changes">
+              {shown.map((change, index) => (
+                <li key={index}>{change}</li>
+              ))}
+              {update.changes.length > shown.length && <li className="muted">and {update.changes.length - shown.length} more</li>}
+            </ul>
+          ) : (
+            <p className="muted">This copy has everything {update.follows} has.</p>
+          )}
+          <p className="muted small">
+            {update.dev
+              ? 'This copy runs with "npm run dev": AIDE takes the changes, and you start it again yourself.'
+              : 'AIDE takes the changes, builds itself again and starts anew. Your threads are kept.'}
+            {working > 0 && !update.dev && ` ${working === 1 ? '1 thread is' : `${working} threads are`} working now and will stop where ${working === 1 ? 'it is' : 'they are'}.`}
+          </p>
+          {update.error && <p className="link-error">{update.error}</p>}
+        </>
+      )}
+      <div className="modal-actions">
+        <button className="btn" onClick={() => useStore.getState().setDialog(null)}>
+          {shown.length > 0 && !updating ? 'Not now' : 'Close'}
+        </button>
+        {shown.length > 0 && (
+          <button className="btn primary" disabled={Boolean(update.busy)} onClick={() => void attempt(api.applyUpdate())}>
+            {updating ? 'Updating…' : update.dev ? 'Take the changes' : 'Update and restart'}
+          </button>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/** In Settings: what this copy follows, how it stands, and a look right now. */
+function Updates(): React.JSX.Element | null {
+  const update = useStore((s) => s.update)
+  if (!update?.can) return null
+  const count = update.changes.length
+  return (
+    <>
+      <h3 className="settings-sub">Updates</h3>
+      <p className="muted small update-line">
+        <span>
+          This copy of AIDE follows {update.follows}.{' '}
+          {count > 0
+            ? `${count === 1 ? '1 new change is' : `${count} new changes are`} ready.`
+            : update.checkedAt
+              ? `It is up to date, looked ${ago(update.checkedAt)}.`
+              : ''}
+        </span>
+        {count > 0 && (
+          <button className="link small" onClick={() => useStore.getState().setDialog('update')}>
+            See what is new
+          </button>
+        )}
+        <button className="link small" disabled={Boolean(update.busy)} onClick={() => void attempt(api.checkUpdate())}>
+          {update.busy === 'checking' ? 'Looking…' : 'Look now'}
+        </button>
+      </p>
+      {update.error && <p className="link-error">{update.error}</p>}
+    </>
+  )
+}
+
 export function SettingsDialog(): React.JSX.Element {
   const settings = useStore((s) => s.settings)
   const [editor, setEditor] = useState(settings.editorCommand)
@@ -834,6 +911,7 @@ export function SettingsDialog(): React.JSX.Element {
 
       <Integrations />
       <Plugins />
+      <Updates />
 
       <p className="muted small">
         What is set here applies everywhere. A project can set its own model, permissions, branch names, folders and instructions on its page, and

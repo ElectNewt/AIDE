@@ -397,6 +397,26 @@ export interface GithubAuth {
   canSignIn: boolean
 }
 
+/* ---------- updating AIDE itself ---------- */
+
+/** How a copy of AIDE that runs from its own git checkout stands against the branch it follows. */
+export interface UpdateState {
+  /** Whether this copy can update itself: it runs from a git checkout that follows a branch. An installed copy cannot. */
+  can: boolean
+  /** Started with "npm run dev": AIDE takes the changes, and you start it again yourself. */
+  dev: boolean
+  /** What it follows, e.g. "origin/main". */
+  follows: string
+  /** The changes it does not have yet, newest first: the first line of each. */
+  changes: string[]
+  checkedAt?: number
+  busy?: 'checking' | 'updating'
+  /** Why the last look or update did not work. */
+  error?: string
+  /** What the last update did, said once AIDE is back. */
+  note?: { ok: boolean; text: string }
+}
+
 /* ---------- plugins ---------- */
 
 /** Where something a plugin adds is shown: in a thread, or on the page of a project or sub-project. */
@@ -639,6 +659,8 @@ export interface AppState {
   usage?: AccountUsage
   /** Not saved: found in the plugin folders while the app runs. */
   plugins: Plugin[]
+  /** Not saved: whether there is a newer AIDE to take. */
+  update?: UpdateState
 }
 
 export type AideEvent =
@@ -647,6 +669,7 @@ export type AideEvent =
   | { type: 'projects'; projects: Project[]; repos: Repo[] }
   | { type: 'settings'; settings: Settings }
   | { type: 'plugins'; plugins: Plugin[] }
+  | { type: 'update'; update: UpdateState }
   | { type: 'models'; models: ModelOption[] }
   | { type: 'usage'; usage: AccountUsage }
   | { type: 'links'; threadId: string; groups: LinkGroup[] }
@@ -852,6 +875,12 @@ export interface Api {
   suggestThread(prompt: string): Promise<ThreadSuggestion>
   /** Reads the account's plan usage again. */
   refreshUsage(): Promise<void>
+  /** Looks whether there is a newer AIDE to take. */
+  checkUpdate(): Promise<void>
+  /** Takes the newer AIDE, builds it and starts it in place of this one. */
+  applyUpdate(): Promise<void>
+  /** Puts away what the last update said. */
+  clearUpdateNote(): Promise<void>
   /** Looks a ticket up in the enabled ticket integration, to start a thread from it. */
   lookupTicket(key: string): Promise<TicketPreview>
   /** The ticket or GitHub issue a project stands for, read now, with its text. Null when it has none. */

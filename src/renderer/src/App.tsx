@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ContextPanel } from './components/ContextPanel'
-import { DeleteDialog, ParkDialog, SettingsDialog, ShipDialog, Switcher } from './components/Dialogs'
+import { DeleteDialog, ParkDialog, SettingsDialog, ShipDialog, Switcher, UpdateDialog } from './components/Dialogs'
 import { NewThread } from './components/NewThread'
 import { Overview } from './components/Overview'
 import { ProjectPage } from './components/ProjectPage'
@@ -229,6 +229,7 @@ export function App(): React.JSX.Element | null {
 
       {dialog === 'switcher' && <Switcher />}
       {dialog === 'settings' && <SettingsDialog />}
+      {dialog === 'update' && <UpdateDialog />}
       {dialog === 'park' && selected && <ParkDialog thread={selected} />}
       {dialog === 'delete' && selected && <DeleteDialog thread={selected} />}
       {dialog === 'ship' && selected && <ShipDialog thread={selected} />}

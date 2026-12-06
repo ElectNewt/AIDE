@@ -633,17 +633,52 @@ Everyone can drag a piece to where they want it. `position` is only where it is 
 - A Claude Code login on this machine (run `claude` once and sign in), or `ANTHROPIC_API_KEY` set in the
   environment. AIDE drives agents through the Claude Agent SDK, which uses the same credentials.
 
-## Run it
+## Install it and keep it up to date
+
+AIDE runs from its own git checkout and updates itself from there, so a new version is one click and
+there is no installer to build.
+
+```
+git clone https://github.com/ElectNewt/AIDE.git
+cd AIDE
+npm install
+npm run shortcut
+```
+
+`npm run shortcut` builds AIDE and makes a shortcut that starts it like an installed app, without a
+terminal: **AIDE** on the desktop and in the Start menu on Windows, `AIDE.app` in `~/Applications` on
+macOS. The shortcut points at the folder you cloned into, so keep the folder; run `npm run shortcut` again
+if you move it.
+
+**Updates.** AIDE looks at its repository when it starts and every half hour. When the branch it follows
+has changes it lacks, a download icon shows beside its name at the top of the sidebar. Click it to see
+what is new, then *Update and restart*: AIDE takes the changes, closes, builds itself again and comes
+back, and says how it went. Your threads and settings are kept. Settings → Updates shows what it follows
+and has *Look now*.
+
+- It only ever takes changes git can add on top of what the checkout has. If you changed files in the
+  checkout or made commits of your own there, it says so and leaves everything as it is.
+- If the new version does not build, AIDE comes back as it was, with what went wrong and where the log
+  is.
+- Threads that are working when you update stop where they are; the dialog says how many.
+- By hand it is `git pull`, `npm install`, `npm run build`, then start AIDE.
+
+## Work on AIDE itself
 
 ```
 npm install
 npm run dev
 ```
 
+This runs AIDE from the source and reloads the window as you change it. The update icon works here too,
+but only takes the changes: you start `npm run dev` again yourself.
+
 If `npm run dev` reports `Electron uninstall`, the Electron download was skipped; run
 `node node_modules/electron/install.js` once.
 
 ## Build an installer
+
+An installed copy does not update itself; for that, run AIDE from a checkout as above.
 
 ```
 npm run dist:win   # on Windows -> dist/*.exe

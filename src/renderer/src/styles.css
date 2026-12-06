@@ -3126,6 +3126,44 @@ button.ticket-row:hover {
   gap: 8px;
 }
 
+/* ---------- a newer AIDE ---------- */
+/* There only when one is waiting, in the accent colour so it is seen without a word. */
+.icon-btn.update-btn {
+  color: var(--accent);
+}
+.update-note {
+  margin: 0 10px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.update-note.failed {
+  border-color: color-mix(in srgb, var(--needs) 45%, var(--border));
+}
+.update-note-actions {
+  display: flex;
+  gap: 12px;
+}
+.update-changes {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.update-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
 /* ---------- dragging what a plugin adds to where you want it ---------- */
 /* An embedded page takes the drag for itself, so the pages stand aside while a piece is carried over them. */
 body.dragging-piece webview {

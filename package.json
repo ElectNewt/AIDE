@@ -12,6 +12,7 @@
     "postinstall": "node node_modules/electron/install.js",
     "icons": "electron scripts/make-icons.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "shortcut": "electron-vite build && node scripts/shortcut.mjs",
     "dist:win": "electron-vite build && electron-builder --win",
     "dist:mac": "electron-vite build && electron-builder --mac"
   },

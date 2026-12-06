@@ -164,7 +164,7 @@ export class Store {
     clearTimeout(this.timer)
     const tmp = this.file + '.tmp'
     // Plan usage and the plugins are read fresh every time the app runs.
-    fs.writeFileSync(tmp, JSON.stringify({ ...this.state, usage: undefined, plugins: undefined }, null, 2))
+    fs.writeFileSync(tmp, JSON.stringify({ ...this.state, usage: undefined, plugins: undefined, update: undefined }, null, 2))
     fs.renameSync(tmp, this.file)
   }
 

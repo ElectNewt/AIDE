@@ -9,6 +9,39 @@ import { Badges, Icon, StateIcon, ThreadKey } from './icons'
 const MOD = isMac ? '⌘' : 'Ctrl+'
 const ORDER: Bucket[] = ['needs', 'working', 'open', 'parked', 'done']
 
+/** There only when a newer AIDE is waiting: opens what is new, and the way to take it. */
+function UpdateButton(): React.JSX.Element | null {
+  const update = useStore((s) => s.update)
+  if (!update?.can || !update.changes.length) return null
+  const count = update.changes.length === 1 ? '1 new change' : `${update.changes.length} new changes`
+  return (
+    <button className="icon-btn update-btn" title={`A newer AIDE is ready: ${count}`} onClick={() => useStore.getState().setDialog('update')}>
+      <Icon name="download" />
+    </button>
+  )
+}
+
+/** What the last update did, said once AIDE is back; a click puts it away. */
+function UpdateNote(): React.JSX.Element | null {
+  const note = useStore((s) => s.update?.note)
+  if (!note) return null
+  return (
+    <div className={`update-note ${note.ok ? '' : 'failed'}`}>
+      <span>{note.text}</span>
+      <span className="update-note-actions">
+        {!note.ok && (
+          <button className="link small" onClick={() => void attempt(api.applyUpdate())}>
+            Try again
+          </button>
+        )}
+        <button className="link small" onClick={() => void attempt(api.clearUpdateNote())}>
+          Got it
+        </button>
+      </span>
+    </div>
+  )
+}
+
 /** Re-renders once a minute so relative times stay honest. */
 export function useNow(): number {
   const [now, setNow] = useState(Date.now())
@@ -343,6 +376,7 @@ export function Sidebar(): React.JSX.Element {
     <aside className="sidebar">
       <div className="brand">
         <span className="brand-name">AIDE</span>
+        <UpdateButton />
         <button className="icon-btn" title={`Find a thread or text (${MOD}K)`} onClick={() => setDialog('switcher')}>
           <Icon name="search" />
         </button>
@@ -350,6 +384,8 @@ export function Sidebar(): React.JSX.Element {
           <Icon name="gear" />
         </button>
       </div>
+
+      <UpdateNote />
 
       <div className="side-nav">
         <button className={`nav-btn ${composing ? 'on' : ''}`} onClick={() => compose()}>

@@ -117,6 +117,7 @@ export function Badges({ badges }: { badges: LinkBadge[] }): React.JSX.Element |
 
 const PATHS = {
   search: <path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zm3.6-1.4L14 14" />,
+  download: <path d="M8 2.4v7.8M4.8 7.2 8 10.4l3.2-3.2M3 13.4h10" />,
   gear: (
     <>
       <circle cx="8" cy="8" r="2.1" />
