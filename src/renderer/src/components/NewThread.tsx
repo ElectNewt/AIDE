@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Effort, PermissionMode, ThreadSuggestion } from '../../../shared/types'
-import { projectChain, resolveConfig } from '../../../shared/types'
+import { projectChain, resolveConfig, ticketOf } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { sortByRecent } from '../util'
 import { AttachButton, Shots, addImages, forget, imagesIn, useDrop, useImages } from './Attachments'
@@ -193,7 +193,7 @@ export function NewThread(): React.JSX.Element {
     const out: { id: string; label: string }[] = []
     const walk = (parentId: string | undefined, depth: number): void => {
       for (const p of projects.filter((x) => (x.parentId && projects.some((y) => y.id === x.parentId) ? x.parentId : undefined) === parentId)) {
-        out.push({ id: p.id, label: `${'\u00a0\u00a0\u00a0'.repeat(depth)}${p.ticket ? `${p.ticket} ` : ''}${p.name}` })
+        out.push({ id: p.id, label: `${'\u00a0\u00a0\u00a0'.repeat(depth)}${ticketOf(p) ? `${ticketOf(p)!.key} ` : ''}${p.name}` })
         walk(p.id, depth + 1)
       }
     }

@@ -3381,16 +3381,68 @@ button.ticket-row:hover {
 .pp-bind {
   max-width: 260px;
 }
-.pp-children {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
+/* What the project stands for: the ticket or issue in full. */
+.pp-ticket-card {
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
-.pp-children .chip {
-  display: inline-flex;
+.pp-ticket-top {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
+}
+.pp-ticket-title {
+  margin-top: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.pp-ticket-text {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pp-ticket-text.clipped {
+  max-height: 11em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.pp-ticket-card > p {
+  margin: 6px 0 0;
+}
+/* A sub-project in the list of threads: its name, then the threads inside it. */
+.pp-level {
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+.pp-level-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  background: none;
+  border: none;
+  border-radius: 7px;
+  color: var(--muted);
+  text-align: left;
+}
+.pp-level-head:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.pp-level-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--text);
 }
 .pp-thread {
   display: flex;

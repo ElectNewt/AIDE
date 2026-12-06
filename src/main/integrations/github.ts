@@ -182,14 +182,23 @@ export async function issue(
   ref: { host: string; owner: string; repo: string; number: number },
   ctx: IntegrationContext
 ): Promise<{ title: string; state: 'open' | 'closed' } | undefined> {
+  const found = await issueText(ref, ctx)
+  return found && { title: found.title, state: found.state }
+}
+
+/** The same, with what the issue says. */
+export async function issueText(
+  ref: { host: string; owner: string; repo: string; number: number },
+  ctx: IntegrationContext
+): Promise<{ title: string; state: 'open' | 'closed'; body: string } | undefined> {
   if (!ctx.settings.github.enabled || !isGithubHost(ref.host)) return undefined
   const token = await tokenFor(ref.host, ctx)
-  const found = await getJson<{ title?: string; state?: string }>(
+  const found = await getJson<{ title?: string; state?: string; body?: string | null }>(
     `${apiBase(ref.host)}/repos/${ref.owner}/${ref.repo}/issues/${ref.number}`,
     headers(token)
   )
   const title = found.title?.replace(/\s+/g, ' ').trim()
-  return title ? { title, state: found.state === 'closed' ? 'closed' : 'open' } : undefined
+  return title ? { title, state: found.state === 'closed' ? 'closed' : 'open', body: (found.body ?? '').slice(0, 6000) } : undefined
 }
 
 /* ---------- pull requests ---------- */

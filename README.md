@@ -10,6 +10,12 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   and the configuration they share. Projects go inside projects to any depth, so an initiative can hold its
   epics, an epic its tasks and a task its sub-tasks. `+` beside *Projects* makes one; a project's page makes
   the ones inside it.
+- **A project says which ticket it is.** On the page of any project or sub-project, link the ticket it
+  stands for: a Jira key, or the link of a GitHub issue. The page then shows it in full, read fresh each
+  time you open it: key, state, title and what it says. The key and state also show beside the project in
+  the tree. Threads on that ticket or issue are filed under the project by themselves.
+- **Threads by sub-project.** A project's page lists its own threads first, then each sub-project under
+  its name, as deep as they go, with the ticket it stands for; a click on the name opens that sub-project.
 - **Configuration is inherited.** A project's page sets, for everything under it: the folders its
   repositories are in, the model, effort and permissions new threads start with, the branch prefix and the
   branch to start from, standing instructions for the agent, and whether Jira and GitHub are used at all.
@@ -125,7 +131,7 @@ the sidebar and overview repeat in small.
   The ticket also files the thread: AIDE follows the ticket's parents (sub-task, task, epic and whatever
   is above) and makes those levels as projects under the project you started in, each with its key, title
   and status. Threads on the same ticket end up together. A thread you move yourself stays where you put
-  it, and a project you made yourself can be bound to a ticket on its page.
+  it, and a project you made yourself can be linked to a ticket on its page.
 - **GitHub pull requests.** The pull requests opened from the thread's own branch in each of its
   repositories, the ones the thread opened itself (from AIDE or by the agent running `gh pr create`), and
   any you attach by address. Each shows open, draft, merged or closed, and while open its checks and review.

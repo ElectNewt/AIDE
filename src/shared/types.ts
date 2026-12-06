@@ -54,11 +54,14 @@ export interface Project {
   parentId?: string
   /** The ticket this project stands for, e.g. an epic. */
   ticket?: string
+  ticketTitle?: string
   ticketStatus?: string
   ticketState?: LinkState
   ticketUrl?: string
   /** When the ticket was last read. */
   ticketAt?: number
+  /** The GitHub issue this project stands for, where it has no ticket. */
+  issue?: IssueRef
   /** Made from the ticket system's hierarchy, not by you. */
   auto?: boolean
   /** Folders that are a repository themselves or hold repositories. Projects inside this one use them too. */
@@ -71,6 +74,7 @@ export type ProjectPatch = {
   name?: string
   /** null moves the project to the top. */
   parentId?: string | null
+  /** A ticket key, or the link of a GitHub issue. Empty unlinks. */
   ticket?: string
   /** A null value clears that setting, so it is inherited again. */
   config?: { [K in keyof ProjectConfig]?: ProjectConfig[K] | null }
@@ -630,6 +634,8 @@ export interface Api {
   refreshUsage(): Promise<void>
   /** Looks a ticket up in the enabled ticket integration, to start a thread from it. */
   lookupTicket(key: string): Promise<TicketPreview>
+  /** The ticket or GitHub issue a project stands for, read now, with its text. Null when it has none. */
+  readProjectTicket(projectId: string): Promise<TicketPreview | null>
   setSettings(patch: SettingsPatch): Promise<void>
   /** Stores (or with an empty value, forgets) an integration's access token, encrypted on this machine. */
   setSecret(name: SecretName, value: string): Promise<void>
@@ -759,6 +765,32 @@ export function findIssue(text: string): IssueRef | undefined {
 /** Text with each issue link cut down to its number, "#61": a link is no name for a thread. */
 export function shortenIssueLinks(text: string): string {
   return text.replace(new RegExp(ISSUE_URL, 'gi'), (_all, _host, _owner, _repo, number: string) => `#${number}`)
+}
+
+/** What a project stands for, in one shape whether it is a ticket or a GitHub issue. */
+export interface ProjectTicket {
+  /** "SHOP-100" for a ticket, "api#61" for a GitHub issue. */
+  key: string
+  title?: string
+  status?: string
+  state?: LinkState
+  url?: string
+}
+
+/** The ticket or GitHub issue a project stands for, if any. */
+export function ticketOf(project: Pick<Project, 'ticket' | 'ticketTitle' | 'ticketStatus' | 'ticketState' | 'ticketUrl' | 'issue'>): ProjectTicket | undefined {
+  if (project.ticket) {
+    return { key: project.ticket, title: project.ticketTitle, status: project.ticketStatus, state: project.ticketState, url: project.ticketUrl }
+  }
+  const issue = project.issue
+  if (!issue) return undefined
+  return {
+    key: `${issue.repo}#${issue.number}`,
+    title: issue.title,
+    status: issue.state ? (issue.state === 'closed' ? 'Closed' : 'Open') : undefined,
+    state: issue.state,
+    url: issue.url
+  }
 }
 
 /** What a thread is filed under, shown before its title: its ticket key, or "61 -" for GitHub issue 61. */

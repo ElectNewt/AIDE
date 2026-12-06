@@ -162,11 +162,34 @@ function ticketProject(ticket: { key: string; title: string; status?: string; st
   } else if (project.auto && ticket.title) {
     project.name = ticket.title
   }
+  project.ticketTitle = ticket.title || project.ticketTitle
   project.ticketStatus = ticket.status
   project.ticketState = ticket.state
   project.ticketUrl = ticket.url ?? project.ticketUrl
   project.ticketAt = Date.now()
   return project
+}
+
+/** Whether a thread is about the very ticket or GitHub issue a project stands for. */
+function standsFor(project: Project, thread: Thread): boolean {
+  if (project.ticket) return thread.ticket === project.ticket
+  return Boolean(project.issue && thread.issue && project.issue.url.toLowerCase() === thread.issue.url.toLowerCase())
+}
+
+/** Files a thread under the project that stands for its GitHub issue, where you made one. */
+function placeByIssue(thread: Thread): void {
+  if (!thread.issue || thread.ticket || thread.placedByHand) return
+  const home = store.state.projects.find((project) => project.issue && standsFor(project, thread))
+  if (!home || settledUnder(home.id, thread.projectId)) return
+  moveThreadTo(thread, home.id)
+  store.save()
+}
+
+/** A project that was just linked gathers the threads already working on that ticket or issue. */
+function gatherInto(project: Project): void {
+  for (const thread of store.state.threads) {
+    if (!thread.placedByHand && standsFor(project, thread) && !settledUnder(project.id, thread.projectId)) moveThreadTo(thread, project.id)
+  }
 }
 
 /** Whether a project already sits under the one its ticket belongs to, with no other ticket's level in between. */
@@ -207,20 +230,29 @@ async function placeByTicket(thread: Thread): Promise<void> {
   emitProjects()
 }
 
-/** Keeps the name and status of projects that stand for a ticket current, a few at a time. */
+/** Keeps the name and status of projects that stand for a ticket or GitHub issue current, a few at a time. */
 async function refreshTicketProjects(): Promise<void> {
   const due = store.state.projects
-    .filter((project) => project.ticket && Date.now() - (project.ticketAt ?? 0) > 10 * 60_000)
+    .filter((project) => (project.ticket || project.issue) && Date.now() - (project.ticketAt ?? 0) > 10 * 60_000)
     .sort((a, b) => (a.ticketAt ?? 0) - (b.ticketAt ?? 0))
     .slice(0, 3)
   let changed = false
   for (const project of due) {
     const ctx = integrationContext(project.id)
     project.ticketAt = Date.now()
+    if (!project.ticket) {
+      const found = await github.issue(project.issue!, ctx).catch(() => undefined)
+      if (found && (found.title !== project.issue!.title || found.state !== project.issue!.state)) {
+        Object.assign(project.issue!, found)
+        changed = true
+      }
+      continue
+    }
     if (!hasTickets(ctx)) continue
     try {
-      const found = await lookupTicket(project.ticket!, ctx)
+      const found = await lookupTicket(project.ticket, ctx)
       if (project.auto && found.title) project.name = found.title
+      project.ticketTitle = found.title || project.ticketTitle
       project.ticketStatus = found.status
       project.ticketState = found.state
       project.ticketUrl = found.url
@@ -537,11 +569,48 @@ const api: Api = {
       project.parentId = patch.parentId
     }
     if (typeof patch.ticket === 'string') {
-      const key = patch.ticket.trim().toUpperCase().slice(0, 40)
-      if (key && store.state.projects.some((p) => p.id !== project.id && p.ticket === key)) throw new Error(`Another project already stands for ${key}.`)
-      project.ticket = key || undefined
-      project.ticketStatus = project.ticketState = project.ticketUrl = undefined
-      project.ticketAt = 0
+      const text = patch.ticket.trim()
+      const ctx = integrationContext(project.id)
+      const others = store.state.projects.filter((p) => p.id !== project.id)
+      const ref = findIssue(text)
+      if (ref) {
+        // The link of a GitHub issue.
+        if (!ctx.settings.github.enabled) throw new Error('GitHub is switched off for this project. Switch it on to link an issue.')
+        if (others.some((p) => p.issue?.url.toLowerCase() === ref.url.toLowerCase())) throw new Error(`Another project already stands for ${ref.repo}#${ref.number}.`)
+        // Without an answer from GitHub the link still holds; its title and state come later.
+        const found = await Promise.race([
+          github.issue(ref, ctx).catch(() => undefined),
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 6000))
+        ])
+        if (found) Object.assign(ref, found)
+        project.issue = ref
+        project.ticket = project.ticketTitle = project.ticketStatus = project.ticketState = project.ticketUrl = undefined
+        project.ticketAt = found ? Date.now() : 0
+      } else if (text) {
+        const key = text.toUpperCase().slice(0, 40)
+        if (!hasTickets(ctx)) {
+          throw new Error(
+            ctx.settings.github.enabled
+              ? 'Paste the link of a GitHub issue, such as https://github.com/acme/api/issues/61.'
+              : 'Switch on Jira or GitHub in Settings to link a ticket.'
+          )
+        }
+        if (others.some((p) => p.ticket === key)) throw new Error(`Another project already stands for ${key}.`)
+        // Read it now: a key that does not exist is better refused than linked.
+        const found = await lookupTicket(key, ctx)
+        project.ticket = found.key || key
+        project.ticketTitle = found.title
+        project.ticketStatus = found.status
+        project.ticketState = found.state
+        project.ticketUrl = found.url
+        project.ticketAt = Date.now()
+        project.issue = undefined
+      } else {
+        project.ticket = project.ticketTitle = project.ticketStatus = project.ticketState = project.ticketUrl = undefined
+        project.issue = undefined
+        project.ticketAt = 0
+      }
+      if (project.ticket || project.issue) gatherInto(project)
     }
     if (patch.config) {
       const config = project.config
@@ -562,7 +631,38 @@ const api: Api = {
     }
     store.save()
     emitProjects()
-    if (typeof patch.ticket === 'string' && project.ticket) void refreshTicketProjects().catch(() => undefined)
+  },
+
+  async readProjectTicket(projectId) {
+    const project = store.project(projectId)
+    if (!project) throw new Error('Project not found')
+    const ctx = integrationContext(project.id)
+    if (project.ticket) {
+      const found = await lookupTicket(project.ticket, ctx)
+      if (found.title !== project.ticketTitle || found.status !== project.ticketStatus || found.state !== project.ticketState) {
+        if (project.auto && found.title) project.name = found.title
+        project.ticketTitle = found.title
+        project.ticketStatus = found.status
+        project.ticketState = found.state
+        project.ticketUrl = found.url
+        store.save()
+        emitProjects()
+      }
+      project.ticketAt = Date.now()
+      return found
+    }
+    const ref = project.issue
+    if (!ref) return null
+    const found = await github.issueText(ref, ctx)
+    if (!found) throw new Error(ctx.settings.github.enabled ? 'GitHub did not return this issue.' : 'GitHub is switched off for this project.')
+    project.ticketAt = Date.now()
+    if (found.title !== ref.title || found.state !== ref.state) {
+      ref.title = found.title
+      ref.state = found.state
+      store.save()
+      emitProjects()
+    }
+    return { key: `${ref.repo}#${ref.number}`, title: found.title, description: found.body, status: found.state === 'closed' ? 'Closed' : 'Open', state: found.state, url: ref.url }
   },
 
   async moveThread(threadId, projectId) {
@@ -732,6 +832,7 @@ const api: Api = {
     // and the ticket's place in the hierarchy decides where the thread is filed.
     refreshLinksSoon(thread, 300)
     void placeByTicket(thread).catch(() => undefined)
+    placeByIssue(thread)
     return thread
   },
 

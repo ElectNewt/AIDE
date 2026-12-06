@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Project, Thread, UsageLimit } from '../../../shared/types'
-import { projectSubtree } from '../../../shared/types'
+import { projectSubtree, ticketOf } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, isMac, useStore } from '../store'
 import { ago, BUCKET_LABEL, bucketOf, loadLevel, loadNote, overlapsFor, placeLabel, repoNames, resetsIn, sortByRecent, usageLevel, type Bucket } from '../util'
@@ -221,6 +221,7 @@ function ProjectNode({
   const needs = live.filter((t) => bucketOf(t) === 'needs').length
   const working = live.filter((t) => bucketOf(t) === 'working').length
   const { openProject, compose } = useStore.getState()
+  const ticket = ticketOf(project)
   return (
     <div className="tree-node">
       <div
@@ -248,11 +249,11 @@ function ProjectNode({
         </button>
         <button
           className="tree-name"
-          title={`${project.ticket ? `${project.ticket}: ` : ''}${project.name}\nOpen this project: its threads and what it configures`}
+          title={`${ticket ? `${ticket.key}${ticket.status ? ` (${ticket.status})` : ''}: ` : ''}${project.name}\nOpen this project: its threads and what it configures`}
           onClick={() => openProject(project.id)}
         >
-          {project.ticket && project.ticketState && <StateIcon kind="ticket" state={project.ticketState} />}
-          {project.ticket && <span className="ticket-key">{project.ticket}</span>}
+          {ticket?.state && <StateIcon kind="ticket" state={ticket.state} />}
+          {ticket && <span className="ticket-key">{ticket.key}</span>}
           <span className="tree-title">{project.name}</span>
         </button>
         {isFolded && working > 0 && <span className="mark mark-working spinner" title={`${working} working`} />}

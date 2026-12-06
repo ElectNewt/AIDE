@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
-import type { Effort, PermissionMode, Project, ProjectConfig } from '../../../shared/types'
-import { EFFORTS, projectChain, projectSubtree, resolveConfig } from '../../../shared/types'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import type { Effort, PermissionMode, Project, ProjectConfig, Thread, TicketPreview } from '../../../shared/types'
+import { EFFORTS, projectChain, projectSubtree, resolveConfig, ticketOf } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { ago, bucketOf, modelName, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
 import { Icon, StateIcon, ThreadKey } from './icons'
@@ -39,6 +41,134 @@ function TextSetting({
 }
 
 /**
+ * The ticket or GitHub issue a project stands for, in full: its key, state,
+ * title and what it says, read fresh when you open the page. Without one,
+ * the way to link one.
+ */
+function TicketCard({ project }: { project: Project }): React.JSX.Element | null {
+  const jira = useStore((s) => s.settings.jira.enabled)
+  const github = useStore((s) => s.settings.github.enabled)
+  const ticket = ticketOf(project)
+  const [linking, setLinking] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [read, setRead] = useState<{ key: string; found?: TicketPreview; error?: string } | null>(null)
+  const [all, setAll] = useState(false)
+  const key = ticket?.key
+
+  useEffect(() => {
+    setAll(false)
+    if (!key) return setRead(null)
+    let live = true
+    setRead((now) => (now?.key === key ? now : null))
+    api.readProjectTicket(project.id).then(
+      (found) => live && setRead({ key, found: found ?? undefined }),
+      (err: unknown) => live && setRead({ key, error: (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '') })
+    )
+    return () => {
+      live = false
+    }
+  }, [project.id, key])
+
+  const link = async (): Promise<void> => {
+    if (!linking?.trim() || busy) return
+    setBusy(true)
+    const done = await attempt(api.updateProject(project.id, { ticket: linking }).then(() => true))
+    setBusy(false)
+    if (done) setLinking(null)
+  }
+
+  if (ticket) {
+    const text = read?.found?.description.trim()
+    const long = (text?.length ?? 0) > 500 || (text?.split('\n').length ?? 0) > 8
+    return (
+      <div className="pp-ticket-card">
+        <div className="pp-ticket-top">
+          {ticket.state && <StateIcon kind="ticket" state={ticket.state} />}
+          <button className="ticket-key link" title="Open it in the browser" disabled={!ticket.url} onClick={() => ticket.url && void attempt(api.openExternal(ticket.url))}>
+            {ticket.key}
+          </button>
+          {ticket.status && <span className="pill">{ticket.status}</span>}
+          <span className="grow" />
+          <span className="muted small">{project.auto ? 'Made from the ticket hierarchy' : 'Threads on it are filed here by themselves'}</span>
+          <button className="link small" title="This project no longer stands for it. Its threads stay where they are" onClick={() => void attempt(api.updateProject(project.id, { ticket: '' }))}>
+            Unlink
+          </button>
+        </div>
+        {(ticket.title || read?.found?.title) && <div className="pp-ticket-title">{read?.found?.title || ticket.title}</div>}
+        {text ? (
+          <>
+            <div className={`prose pp-ticket-text ${long && !all ? 'clipped' : ''}`}>
+              <Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>
+                {text}
+              </Markdown>
+            </div>
+            {long && (
+              <button className="link small" onClick={() => setAll((v) => !v)}>
+                {all ? 'Show less' : 'Show all of it'}
+              </button>
+            )}
+          </>
+        ) : read?.error ? (
+          <p className="muted small">Could not read it just now: {read.error}</p>
+        ) : read ? (
+          <p className="muted small">It has no description.</p>
+        ) : (
+          <p className="muted small">Reading it…</p>
+        )}
+      </div>
+    )
+  }
+
+  if (!jira && !github) return null
+  const what = jira && github ? 'a ticket or GitHub issue' : jira ? 'a ticket' : 'a GitHub issue'
+  return (
+    <div className="pp-ticket">
+      {linking !== null ? (
+        <>
+          <input
+            className="input pp-bind"
+            autoFocus
+            value={linking}
+            disabled={busy}
+            placeholder={jira && github ? 'Ticket key, e.g. SHOP-100, or the link of a GitHub issue' : jira ? 'Ticket key, e.g. SHOP-100' : 'Link of a GitHub issue'}
+            onChange={(e) => setLinking(e.target.value)}
+            onBlur={() => !busy && !linking.trim() && setLinking(null)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setLinking(null)
+              }
+              if (e.key === 'Enter') void link()
+            }}
+          />
+          <button className="btn small" disabled={busy || !linking.trim()} onMouseDown={(e) => e.preventDefault()} onClick={() => void link()}>
+            {busy ? 'Reading it…' : 'Link'}
+          </button>
+        </>
+      ) : (
+        <button
+          className="link small"
+          title="Say which ticket this project is. Its state and text then show here, and threads on that ticket are filed under this project by themselves"
+          onClick={() => setLinking('')}
+        >
+          Link {what}
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** The threads of one level of a project, under its name when it is a sub-project. */
+interface Level {
+  project: Project
+  /** The sub-projects from the page's project down to this one; empty for the page's own. */
+  path: Project[]
+  threads: Thread[]
+  /** Open threads here and in everything inside it. */
+  total: number
+}
+
+/**
  * A project's own page: what is going on inside it, and what it configures
  * for the work under it. Whatever it leaves open comes from the project it is
  * inside, and at the top from Settings.
@@ -51,7 +181,6 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
   const models = useStore((s) => s.models)
   const now = useNow()
   const [name, setName] = useState(project.name)
-  const [binding, setBinding] = useState<string | null>(null)
   useEffect(() => setName(project.name), [project.name])
 
   const chain = projectChain(projects, project.id)
@@ -61,7 +190,21 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
   const inside = projectSubtree(projects, project.id)
   const live = sortByRecent(Object.values(threads).filter((t) => inside.has(t.projectId) && t.state !== 'done'))
   const done = Object.values(threads).filter((t) => inside.has(t.projectId) && t.state === 'done').length
-  const children = projects.filter((p) => p.parentId === project.id)
+  // The threads by where they are: this project's own first, then each sub-project under its name, as deep as they go.
+  const levels = (() => {
+    const out: Level[] = []
+    const walk = (at: Project, path: Project[]): number => {
+      const level: Level = { project: at, path, threads: live.filter((t) => t.projectId === at.id), total: 0 }
+      out.push(level)
+      level.total = level.threads.length
+      for (const child of projects.filter((p) => p.parentId === at.id).sort((a, b) => a.createdAt - b.createdAt)) level.total += walk(child, [...path, child])
+      return level.total
+    }
+    walk(project, [])
+    // A sub-project is named when it has threads, and one directly inside this project always, unless
+    // it is a level made from a ticket whose work is finished.
+    return out.filter((level) => !level.path.length || level.threads.length > 0 || (level.path.length === 1 && (level.total > 0 || !level.project.auto)))
+  })()
   const inherited = chain.slice(0, -1).flatMap((p) => p.folders.map((folder) => ({ folder, from: p.name })))
   const repoCount = repos.filter((repo) => chain.some((p) => p.id === repo.projectId) && repo.isGit).length
   const config = project.config ?? {}
@@ -133,77 +276,48 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           </button>
         </div>
 
-        <div className="pp-ticket">
-          {project.ticket ? (
-            <>
-              {project.ticketState && <StateIcon kind="ticket" state={project.ticketState} />}
-              <button
-                className="ticket-key link"
-                title="Open the ticket in the browser"
-                onClick={() => project.ticketUrl && void attempt(api.openExternal(project.ticketUrl))}
-              >
-                {project.ticket}
-              </button>
-              {project.ticketStatus && <span className="pill">{project.ticketStatus}</span>}
-              <span className="muted small">{project.auto ? 'made from the ticket hierarchy' : 'this project stands for this ticket'}</span>
-              <button className="link small" onClick={() => void attempt(api.updateProject(project.id, { ticket: '' }))}>
-                Unbind
-              </button>
-            </>
-          ) : binding !== null ? (
-            <input
-              className="input pp-bind"
-              autoFocus
-              value={binding}
-              placeholder="Ticket key, e.g. SHOP-100"
-              onChange={(e) => setBinding(e.target.value)}
-              onBlur={() => setBinding(null)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setBinding(null)
-                if (e.key === 'Enter' && binding.trim()) void attempt(api.updateProject(project.id, { ticket: binding }).then(() => setBinding(null)))
-              }}
-            />
-          ) : (
-            settings.jira.enabled && (
-              <button
-                className="link small"
-                title="Threads whose ticket belongs to this one, such as the tasks of an epic, are then filed under this project by themselves"
-                onClick={() => setBinding('')}
-              >
-                Bind to a ticket
-              </button>
-            )
-          )}
-        </div>
+        <TicketCard project={project} />
 
         <h3 className="settings-sub">
           Threads {live.length > 0 && <span className="count">{live.length}</span>}
         </h3>
-        {children.length > 0 && (
-          <div className="pp-children">
-            {children.map((child) => (
-              <button key={child.id} className="chip" onClick={() => openProject(child.id)}>
-                <Icon name="folder" size={13} />
-                {child.ticket && <span className="ticket-key">{child.ticket}</span>}
-                {child.name}
-              </button>
-            ))}
-          </div>
-        )}
         <div className="pp-threads">
-          {live.map((thread) => (
-            <button key={thread.id} className="pp-thread" onClick={() => select(thread.id)}>
-              <StatusMark thread={thread} />
-              <span className="pp-thread-title">
-                <ThreadKey thread={thread} /> {thread.title}
-              </span>
-              <span className={`status-text status-${bucketOf(thread)}`}>{statusLabel(thread)}</span>
-              <span className="muted small pp-thread-where">
-                {[thread.projectId !== project.id && projects.find((p) => p.id === thread.projectId)?.name, repoNames(thread)].filter(Boolean).join(' · ')}
-              </span>
-              <span className="muted small">{ago(thread.updatedAt, now)}</span>
-            </button>
-          ))}
+          {levels.map((level) => {
+            const ticket = ticketOf(level.project)
+            const depth = Math.max(0, level.path.length - 1)
+            return (
+              <div key={level.project.id} className={level.path.length ? 'pp-level' : undefined} style={level.path.length ? { marginLeft: depth * 18 } : undefined}>
+                {level.path.length > 0 && (
+                  <button
+                    className="pp-level-head"
+                    title={`Open ${level.project.name}: its threads and what it configures`}
+                    onClick={() => openProject(level.project.id)}
+                  >
+                    <Icon name="folder" size={13} />
+                    <span className="pp-level-name">{level.path.map((p) => p.name).join(' › ')}</span>
+                    {ticket?.state && <StateIcon kind="ticket" state={ticket.state} />}
+                    {ticket && <span className="ticket-key">{ticket.key}</span>}
+                    {ticket?.status && <span className="muted small">{ticket.status}</span>}
+                    <span className="grow" />
+                    <span className="muted small">
+                      {level.total === 0 ? 'no open threads' : level.threads.length === level.total ? '' : `${level.total} inside`}
+                    </span>
+                  </button>
+                )}
+                {level.threads.map((thread) => (
+                  <button key={thread.id} className="pp-thread" onClick={() => select(thread.id)}>
+                    <StatusMark thread={thread} />
+                    <span className="pp-thread-title">
+                      <ThreadKey thread={thread} /> {thread.title}
+                    </span>
+                    <span className={`status-text status-${bucketOf(thread)}`}>{statusLabel(thread)}</span>
+                    <span className="muted small pp-thread-where">{repoNames(thread)}</span>
+                    <span className="muted small">{ago(thread.updatedAt, now)}</span>
+                  </button>
+                ))}
+              </div>
+            )
+          })}
           {!live.length && <p className="muted small">Nothing in progress here.{done > 0 && ` ${done} finished.`}</p>}
         </div>
 
