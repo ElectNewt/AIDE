@@ -124,6 +124,13 @@ const PATHS = {
     </>
   ),
   plus: <path d="M8 3v10M3 8h10" />,
+  image: (
+    <>
+      <rect x="2" y="3" width="12" height="10" rx="2" />
+      <circle cx="5.8" cy="6.5" r="1.1" />
+      <path d="m2.6 11.6 3.3-3 2.4 2 2.2-2.3 3 3" />
+    </>
+  ),
   home: <path d="M2.5 7.5 8 2.8l5.5 4.7M4 6.6V13h8V6.6" />,
   check: <path d="M3.2 8.4 6.4 11.5 12.8 4.8" />,
   terminal: (

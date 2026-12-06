@@ -3,6 +3,7 @@ import type { Effort, PermissionMode, ThreadSuggestion } from '../../../shared/t
 import { projectChain, resolveConfig } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { sortByRecent } from '../util'
+import { AttachButton, Shots, addImages, forget, imagesIn, useDrop, useImages } from './Attachments'
 import { Icon } from './icons'
 import { RunPickers } from './Pickers'
 
@@ -23,6 +24,8 @@ export function NewThread(): React.JSX.Element {
   const composeIn = useStore((s) => s.composeIn)
   const prompt = useStore((s) => s.drafts[DRAFT]) ?? ''
   const setPrompt = (value: string): void => useStore.getState().setDraft(DRAFT, value)
+  const { images, adding, remove, clear } = useImages('new')
+  const drop = useDrop('new')
   const lastProjectId = useMemo(
     () => sortByRecent(Object.values(useStore.getState().threads))[0]?.projectId ?? useStore.getState().projects[0]?.id ?? '',
     []
@@ -140,7 +143,7 @@ export function NewThread(): React.JSX.Element {
 
   const start = async (): Promise<void> => {
     const text = prompt.trim()
-    if (!text || busy) return
+    if (!text || busy || adding) return
     setBusy(true)
     // Sent before the text was read: read it now, so the thread still links itself.
     let found = suggestion
@@ -163,6 +166,7 @@ export function NewThread(): React.JSX.Element {
           useStore.getState().repos.filter((repo) => projectChain(projects, ids[0]).some((p) => p.id === repo.projectId))
         ).map((repo) => repo.id),
         prompt: text,
+        images,
         isolated,
         baseBranch: base || undefined,
         permissionMode: mode,
@@ -174,6 +178,9 @@ export function NewThread(): React.JSX.Element {
     setBusy(false)
     if (!thread) return
     setPrompt('')
+    // The images are the new thread's now.
+    forget(images)
+    clear()
     // The event usually lands first, but make sure the thread exists before selecting it.
     useStore.setState((s) => ({ threads: { ...s.threads, [thread.id]: s.threads[thread.id] ?? thread } }))
     useStore.getState().select(thread.id)
@@ -195,15 +202,22 @@ export function NewThread(): React.JSX.Element {
   }, [projects])
 
   return (
-    <div className="new-thread">
+    <div className={`new-thread ${drop.over ? 'dropping' : ''}`} {...drop.handlers}>
       <div className="new-inner">
         <h1>What should this thread get done?</h1>
         <div className="composer large">
+          <Shots owner="new" images={images} adding={adding} onRemove={remove} />
           <textarea
             ref={box}
             autoFocus
             rows={3}
             value={prompt}
+            onPaste={(e) => {
+              const pasted = imagesIn(e.clipboardData)
+              if (!pasted.length) return
+              e.preventDefault()
+              addImages('new', pasted)
+            }}
             placeholder={
               settings.jira.enabled
                 ? 'One task, small enough to finish. Name its ticket, e.g. SHOP-482, and the ticket and its repositories link themselves.'
@@ -220,7 +234,13 @@ export function NewThread(): React.JSX.Element {
           <div className="composer-bar">
             <RunPickers model={model} effort={effort} mode={mode} onModel={setModel} onEffort={setEffort} onMode={setMode} />
             <span className="grow" />
-            <button className="send" disabled={!prompt.trim() || busy || !projects.length} title="Start the thread (Enter)" onClick={() => void start()}>
+            <AttachButton onPick={(files) => addImages('new', files)} />
+            <button
+              className="send"
+              disabled={!prompt.trim() || busy || adding > 0 || !projects.length}
+              title={adding ? 'Reading the image…' : 'Start the thread (Enter)'}
+              onClick={() => void start()}
+            >
               {busy ? <span className="spinner" /> : <Icon name="send" />}
             </button>
           </div>

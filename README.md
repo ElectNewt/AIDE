@@ -51,6 +51,11 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   and the issue shows under *Feature*. The title is read with the GitHub sign-in AIDE already has, so
   private repositories work; with GitHub switched off the number still shows and the title comes from the
   thread's summary.
+- **Images in your messages.** Paste a screenshot into the message box, drop image files anywhere on the
+  thread, or pick them with the image button; the same on the new-thread page. The agent sees the
+  pictures and also gets the files, so it can put one in the repository. A message can be images alone.
+  Large ones are shrunk to what Claude takes, they show in the conversation (click one to see it large),
+  and like the text you have not sent yet they are still there after a restart.
 - **It does not keep asking.** New threads start in *Allow all*: the agent works without asking for
   permission. Settings, a project or a thread can choose *Edits allowed*, *Ask first* or *Plan only*
   instead. When a thread does ask, *Always allow commands* (or file changes, web access, a server's tools)

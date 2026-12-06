@@ -158,10 +158,21 @@ export interface Skill {
   builtin: boolean
 }
 
+/** An image attached to a message. The file itself is kept in AIDE's data folder, with the thread. */
+export interface Attachment {
+  id: string
+  /** The file's name as it was picked or dropped. A pasted image has a made-up one. */
+  name: string
+  mime: string
+  /** Bytes on disk. */
+  size: number
+}
+
 /** A message you wrote while the agent was busy; it is sent when the current turn ends. */
 export interface QueuedMessage {
   id: string
   text: string
+  images?: Attachment[]
 }
 
 /** State of a linked thing, which decides its icon and colour. */
@@ -279,7 +290,7 @@ export interface Thread {
 }
 
 export type Item =
-  | { id: string; kind: 'user'; text: string; ts: number }
+  | { id: string; kind: 'user'; text: string; ts: number; images?: Attachment[] }
   | { id: string; kind: 'assistant'; text: string; ts: number }
   | {
       id: string
@@ -456,6 +467,8 @@ export interface NewThreadInput {
   /** Repositories already known to be needed. The rest are picked up as the work reaches them. */
   repoIds: string[]
   prompt: string
+  /** Images attached while the message was being written; they move to the new thread. */
+  images?: Attachment[]
   isolated: boolean
   /** Branch of the first known repository to start from. Other repositories start from their current HEAD. */
   baseBranch?: string
@@ -564,8 +577,17 @@ export interface Api {
   /** Gives a thread a repository of one of its projects, with a worktree of its own where the thread uses them. */
   addRepo(threadId: string, repoId: string): Promise<void>
   createThread(input: NewThreadInput): Promise<Thread>
-  /** Sends a message. While the agent is busy it is queued and sent when the turn ends. */
-  send(threadId: string, text: string): Promise<void>
+  /** Sends a message, with the images attached to it. While the agent is busy it is queued and sent when the turn ends. */
+  send(threadId: string, text: string, images?: Attachment[]): Promise<void>
+  /**
+   * Keeps an image for the message being written in a thread, or on the
+   * new-thread page (`owner` "new"). `data` is the file, base64-encoded.
+   */
+  attach(owner: string, file: { name: string; data: string }): Promise<Attachment>
+  /** An attached image as a data URL, to show it. */
+  attachment(owner: string, id: string): Promise<string>
+  /** Takes an image out of the message being written. */
+  detach(owner: string, id: string): Promise<void>
   unqueue(threadId: string, messageId: string): Promise<void>
   stop(threadId: string): Promise<void>
   respond(threadId: string, requestId: string, response: RequestResponse): Promise<void>

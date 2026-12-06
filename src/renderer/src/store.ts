@@ -3,6 +3,7 @@ import type {
   AccountUsage,
   AideEvent,
   Api,
+  Attachment,
   Item,
   LinkGroup,
   ModelOption,
@@ -79,6 +80,10 @@ interface UiState {
   skills: Record<string, Skill[]>
   /** What you were typing in each thread, kept while you are elsewhere. */
   drafts: Record<string, string>
+  /** The images attached to what you are writing, per thread and for the new-thread page ("new"). */
+  draftImages: Record<string, Attachment[]>
+  /** How many images are still being read into each of those. */
+  attaching: Record<string, number>
   /** A message to scroll to and highlight, after jumping to it from search. */
   focusItem: { threadId: string; itemId: string } | null
   /** The thread that has your focus: the only one on screen, or the active pane of the split. */
@@ -114,6 +119,7 @@ interface UiState {
   toggleTerminal(threadId: string): void
   setShowContext(show: boolean): void
   setDraft(threadId: string, text: string): void
+  setDraftImages(owner: string, images: Attachment[]): void
   clearFocusItem(): void
   setDialog(dialog: Dialog): void
   setOpenFile(file: ThreadFile | null): void
@@ -133,16 +139,31 @@ function savedDrafts(): Record<string, string> {
     return {}
   }
 }
+/** The images attached to it. The files are kept by the main process; this is the list of them. */
+const DRAFT_IMAGES = 'aide.draftImages'
+function savedDraftImages(): Record<string, Attachment[]> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DRAFT_IMAGES) ?? '{}') as unknown
+    if (!saved || typeof saved !== 'object') return {}
+    return Object.fromEntries(Object.entries(saved as Record<string, unknown>).filter(([, images]) => Array.isArray(images))) as Record<string, Attachment[]>
+  } catch {
+    return {}
+  }
+}
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 function keepDrafts(): void {
   clearTimeout(draftTimer)
   draftTimer = undefined
-  const { drafts, threads } = useStore.getState()
+  const { drafts, draftImages, threads } = useStore.getState()
   // Text for a thread that was deleted goes with it. Before the threads have loaded, nothing is dropped.
   const live = new Set(Object.keys(threads))
-  const kept = Object.entries(drafts).filter(([id, text]) => text.trim() && (!live.size || live.has(id) || !/^[0-9a-f-]{36}$/.test(id)))
+  const stays = (id: string): boolean => !live.size || live.has(id) || !/^[0-9a-f-]{36}$/.test(id)
+  const kept = Object.entries(drafts).filter(([id, text]) => text.trim() && stays(id))
   if (kept.length) localStorage.setItem(DRAFTS, JSON.stringify(Object.fromEntries(kept)))
   else localStorage.removeItem(DRAFTS)
+  const images = Object.entries(draftImages).filter(([id, list]) => list.length && stays(id))
+  if (images.length) localStorage.setItem(DRAFT_IMAGES, JSON.stringify(Object.fromEntries(images)))
+  else localStorage.removeItem(DRAFT_IMAGES)
 }
 // Closing the window must not cost the last few keystrokes.
 window.addEventListener('pagehide', keepDrafts)
@@ -191,6 +212,8 @@ export const useStore = create<UiState>((set, get) => ({
   stream: {},
   skills: {},
   drafts: savedDrafts(),
+  draftImages: savedDraftImages(),
+  attaching: {},
   focusItem: null,
   selectedId: null,
   split: null,
@@ -400,6 +423,10 @@ export const useStore = create<UiState>((set, get) => ({
 
   setDraft(threadId, text) {
     set((s) => ({ drafts: { ...s.drafts, [threadId]: text } }))
+    draftTimer ??= setTimeout(keepDrafts, 400)
+  },
+  setDraftImages(owner, images) {
+    set((s) => ({ draftImages: { ...s.draftImages, [owner]: images } }))
     draftTimer ??= setTimeout(keepDrafts, 400)
   },
   clearFocusItem() {

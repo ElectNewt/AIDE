@@ -7,6 +7,7 @@ import { describeTool } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
 import { bucketOf, duration, elapsed, placeLabel, statusLabel, tokens, usageLevel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
+import { AttachButton, Shots, addImages, imagesIn, useDrop, useImages } from './Attachments'
 import { DiffView } from './DiffView'
 import { Badges, Icon, Ring, ThreadKey } from './icons'
 import { RunPickers } from './Pickers'
@@ -136,7 +137,8 @@ function Conversation({ thread }: { thread: Thread }): React.JSX.Element {
           if (entry.kind === 'user') {
             return (
               <div className="msg user" key={entry.id} data-item={entry.id}>
-                <div className="bubble">{entry.text}</div>
+                <Shots owner={thread.id} images={entry.images} />
+                {entry.text && <div className="bubble">{entry.text}</div>}
               </div>
             )
           }
@@ -370,20 +372,29 @@ function Queue({ thread, busy }: { thread: Thread; busy: boolean }): React.JSX.E
       </div>
       {thread.queue.map((message) => (
         <div className="queued" key={message.id}>
+          <Shots owner={thread.id} images={message.images} />
           <span className="queued-text">{message.text}</span>
           <button
             className="link"
             title="Take it back into the box to change it"
             onClick={() => {
-              const { drafts, setDraft } = useStore.getState()
+              const { drafts, setDraft, draftImages, setDraftImages } = useStore.getState()
               const draft = drafts[thread.id]?.trim()
-              setDraft(thread.id, draft ? `${message.text}\n${draft}` : message.text)
+              if (message.text) setDraft(thread.id, draft ? `${message.text}\n${draft}` : message.text)
+              if (message.images?.length) setDraftImages(thread.id, [...message.images, ...(draftImages[thread.id] ?? [])])
               void attempt(api.unqueue(thread.id, message.id))
             }}
           >
             Edit
           </button>
-          <button className="link" title="Remove" onClick={() => void attempt(api.unqueue(thread.id, message.id))}>
+          <button
+            className="link"
+            title="Remove"
+            onClick={() => {
+              void attempt(api.unqueue(thread.id, message.id))
+              for (const image of message.images ?? []) void api.detach(thread.id, image.id).catch(() => undefined)
+            }}
+          >
             ✕
           </button>
         </div>
@@ -411,6 +422,7 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
   const text = useStore((s) => s.drafts[thread.id]) ?? ''
   const skills = useStore((s) => s.skills[thread.id]) ?? NO_SKILLS
   const setText = (value: string): void => useStore.getState().setDraft(thread.id, value)
+  const { images, adding, remove, clear } = useImages(thread.id)
   const ref = useRef<HTMLTextAreaElement>(null)
   const [pick, setPick] = useState(0)
   const [closed, setClosed] = useState('')
@@ -440,11 +452,13 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
 
   const send = (): void => {
     const value = text.trim()
-    if (!value) return
+    // An image that is still being read goes with the message, so the message waits for it.
+    if ((!value && !images.length) || adding) return
     setText('')
+    clear()
     useStore.getState().dismissReentry()
     // While the agent is busy this joins the queue instead.
-    void attempt(api.send(thread.id, value))
+    void attempt(api.send(thread.id, value, images))
   }
 
   const complete = (skill: Skill): void => {
@@ -485,16 +499,23 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
         </div>
       )}
       <div className="composer">
+        <Shots owner={thread.id} images={images} adding={adding} onRemove={remove} />
         <textarea
           ref={ref}
           rows={1}
           value={text}
+          onPaste={(e) => {
+            const pasted = imagesIn(e.clipboardData)
+            if (!pasted.length) return
+            e.preventDefault()
+            addImages(thread.id, pasted)
+          }}
           placeholder={
             thread.run === 'blocked'
               ? 'Answer the request above. A message written here is sent after this turn'
               : thread.run === 'working'
                 ? 'The agent is working. Write your next message; it is sent when this turn ends'
-                : 'Tell the agent what to do next. Type / for a skill'
+                : 'Tell the agent what to do next. Type / for a skill, paste or drop an image'
           }
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -534,13 +555,19 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
             onMode={(permissionMode) => void attempt(api.updateThread(thread.id, { permissionMode }))}
           />
           <span className="grow" />
+          <AttachButton onPick={(files) => addImages(thread.id, files)} />
           <ContextMeter thread={thread} />
           {busy && (
             <button className="send stop" title="Stop the agent" onClick={() => void attempt(api.stop(thread.id))}>
               <Icon name="stop" />
             </button>
           )}
-          <button className="send" disabled={!text.trim()} title={busy ? 'Queue: sent when this turn ends (Enter)' : 'Send (Enter)'} onClick={send}>
+          <button
+            className="send"
+            disabled={(!text.trim() && !images.length) || adding > 0}
+            title={adding ? 'Reading the image…' : busy ? 'Queue: sent when this turn ends (Enter)' : 'Send (Enter)'}
+            onClick={send}
+          >
             <Icon name="send" />
           </button>
         </div>
@@ -748,8 +775,10 @@ function ReentryBanner({ thread }: { thread: Thread }): React.JSX.Element | null
 export function ThreadView({ thread, inSplit = false }: { thread: Thread; inSplit?: boolean }): React.JSX.Element {
   const openFile = useStore((s) => (s.openFile?.threadId === thread.id ? s.openFile : null))
   const terminal = useStore((s) => Boolean(s.terminals[thread.id]))
+  // An image dropped anywhere on the thread lands in its message box.
+  const drop = useDrop(thread.id)
   return (
-    <div className="thread" data-thread={thread.id}>
+    <div className={`thread ${drop.over ? 'dropping' : ''}`} data-thread={thread.id} {...drop.handlers}>
       <Header thread={thread} inSplit={inSplit} />
       <div className="thread-body">
         {openFile ? (

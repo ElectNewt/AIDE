@@ -20,6 +20,7 @@ import type {
 } from '../shared/types'
 import { findIssue, findTicketKey, parsePrUrl, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName } from '../shared/types'
 import { AgentManager } from './agent'
+import * as attachments from './attachments'
 import * as git from './git'
 import { anyEnabled, hasTickets, linksFor, lookupTicket, ticketAncestors } from './integrations'
 import * as github from './integrations/github'
@@ -726,7 +727,7 @@ const api: Api = {
     }
     store.state.threads.push(thread)
     touch(thread)
-    agents.send(id, prompt)
+    agents.send(id, prompt, attachments.adopt(id, input.images))
     // Its ticket, the ticket's parent and any pull request of its branch link themselves,
     // and the ticket's place in the hierarchy decides where the thread is filed.
     refreshLinksSoon(thread, 300)
@@ -787,10 +788,27 @@ const api: Api = {
     await agents.refreshUsage(15_000)
   },
 
-  async send(threadId, text) {
+  async send(threadId, text, images) {
+    const thread = requireThread(threadId)
+    const attached = attachments.existing(threadId, images)
     // An empty message is how you release messages that were held back when you stopped the agent.
-    if (!text.trim() && !requireThread(threadId).queue.length) return
-    agents.send(threadId, text.trim())
+    if (!text.trim() && !attached.length && !thread.queue.length) return
+    agents.send(threadId, text.trim(), attached)
+  },
+
+  async attach(owner, file) {
+    if (owner !== 'new') requireThread(owner)
+    return attachments.save(owner, file)
+  },
+
+  async attachment(owner, id) {
+    if (owner !== 'new') requireThread(owner)
+    return attachments.dataUrl(owner, id)
+  },
+
+  async detach(owner, id) {
+    if (owner !== 'new') requireThread(owner)
+    attachments.remove(owner, id)
   },
 
   async unqueue(threadId, messageId) {
@@ -902,6 +920,7 @@ const api: Api = {
     opening.delete(threadId)
     store.state.threads = store.state.threads.filter((t) => t.id !== threadId)
     store.deleteTranscript(threadId)
+    attachments.removeAll(threadId)
     store.save()
     visible.delete(threadId)
     linkCache.delete(threadId)

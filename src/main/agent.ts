@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type {
@@ -12,6 +13,7 @@ import type {
 import type {
   AccountUsage,
   AideEvent,
+  Attachment,
   Effort,
   Item,
   PendingRequest,
@@ -24,6 +26,7 @@ import type {
 } from '../shared/types'
 import { findPrUrls, permissionGroup } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
+import * as attachments from './attachments'
 import * as git from './git'
 import { isInside } from './projects'
 import type { Store } from './store'
@@ -163,10 +166,10 @@ export class AgentManager {
    * the agent is busy the message waits in the thread's queue instead, and is
    * sent the moment the current turn ends.
    */
-  send(threadId: string, text: string): void {
+  send(threadId: string, text: string, images: Attachment[] = []): void {
     const thread = this.host.store.thread(threadId)
     if (!thread) throw new Error('Thread not found')
-    if (text) thread.queue.push({ id: randomUUID(), text })
+    if (text || images.length) thread.queue.push({ id: randomUUID(), text, ...(images.length ? { images } : {}) })
     if (this.runs.has(threadId)) {
       this.host.touch(thread)
       return
@@ -192,7 +195,13 @@ export class AgentManager {
     }
     const batch = thread.queue.splice(0, take)
     for (const message of batch) {
-      this.addItem(thread.id, { id: message.id, kind: 'user', text: message.text, ts: Date.now() })
+      this.addItem(thread.id, {
+        id: message.id,
+        kind: 'user',
+        text: message.text,
+        ts: Date.now(),
+        ...(message.images?.length ? { images: message.images } : {})
+      })
     }
     thread.run = 'working'
     thread.turnStartedAt = Date.now()
@@ -202,7 +211,14 @@ export class AgentManager {
     if (thread.state === 'done') thread.state = 'open'
     thread.updatedAt = Date.now()
     this.host.touch(thread)
-    void this.runTurn(thread, batch.map((message) => message.text).join('\n\n'))
+    void this.runTurn(
+      thread,
+      batch
+        .map((message) => message.text)
+        .filter(Boolean)
+        .join('\n\n'),
+      batch.flatMap((message) => message.images ?? [])
+    )
     return true
   }
 
@@ -228,7 +244,29 @@ export class AgentManager {
     if (resolve) resolve(response)
   }
 
-  private async runTurn(thread: Thread, text: string): Promise<void> {
+  /**
+   * What goes to the agent as your message: the text alone, or the attached
+   * images followed by the text. The text also says where each image is on
+   * disk, so the agent can use the file itself, say to put it in the repository.
+   */
+  private content(thread: Thread, text: string, images: Attachment[]): SDKUserMessage['message']['content'] {
+    const blocks: { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }[] = []
+    const files: string[] = []
+    for (const image of images) {
+      try {
+        const file = attachments.fileOf(thread.id, image)
+        blocks.push({ type: 'image', source: { type: 'base64', media_type: image.mime, data: fs.readFileSync(file).toString('base64') } })
+        files.push(file)
+      } catch {
+        // The file is gone; the message goes without it.
+      }
+    }
+    if (!blocks.length) return text
+    const where = `[${files.length === 1 ? 'Attached image' : `Attached images, in this order`}: ${files.join(', ')}]`
+    return [...blocks, { type: 'text', text: text ? `${text}\n\n${where}` : where }] as SDKUserMessage['message']['content']
+  }
+
+  private async runTurn(thread: Thread, text: string, images: Attachment[] = []): Promise<void> {
     let release!: () => void
     const turnDone = new Promise<void>((r) => (release = r))
     const run: Run = {
@@ -254,10 +292,11 @@ export class AgentManager {
 
       // Streaming input keeps the control channel open for permission prompts
       // until the turn's result arrives.
+      const content = this.content(thread, carried + text, images)
       async function* input(): AsyncGenerator<SDKUserMessage> {
         yield {
           type: 'user',
-          message: { role: 'user', content: carried + text },
+          message: { role: 'user', content },
           parent_tool_use_id: null
         } as SDKUserMessage
         await turnDone
@@ -342,7 +381,7 @@ export class AgentManager {
           'Claude Code no longer has this thread\'s earlier session; it clears sessions that were not touched for a long time. The agent starts a new one from what AIDE kept: the task, the summary, the plan and the end of the conversation.'
         )
         this.host.touch(thread)
-        void this.runTurn(thread, text)
+        void this.runTurn(thread, text, images)
       } else await this.settle(thread, run)
     }
   }
@@ -702,6 +741,9 @@ export class AgentManager {
 
   private options(thread: Thread): Options {
     const folders = thread.repos.map((repo) => repo.cwd)
+    // Images you attached: the agent may read the files, not only see the pictures.
+    const attached = attachments.folderIfAny(thread.id)
+    if (attached) folders.push(attached)
     if (this.unopened(thread).length) {
       // Checkouts of repositories that join later appear in the thread's own folder; allow it from the start.
       if (thread.isolated && thread.workspace) folders.push(git.workspaceDir(thread.workspace))
@@ -1241,7 +1283,7 @@ export class AgentManager {
       const { query } = await loadSdk()
       const activity = items
         .map((i) => {
-          if (i.kind === 'user') return `DEVELOPER: ${clip(i.text, 1200)}`
+          if (i.kind === 'user') return `DEVELOPER: ${clip(i.text, 1200)}${i.images?.length ? ` [with ${i.images.length} attached image${i.images.length === 1 ? '' : 's'}]` : ''}`
           if (i.kind === 'assistant') return `AGENT: ${clip(i.text, 1500)}`
           if (i.kind === 'tool') return `TOOL: ${describeTool(i.name, i.input)}${i.isError ? ' (failed)' : ''}`
           return `NOTE: ${clip(i.text, 300)}`
