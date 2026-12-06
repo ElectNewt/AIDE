@@ -251,6 +251,8 @@ export interface Thread {
   /** Issue key this thread belongs to, e.g. "SHOP-482". Used by the ticket integrations. */
   ticket: string
   ticketTitle?: string
+  /** The GitHub issue this thread works on, when its first message linked one. */
+  issue?: IssueRef
   /** Pull requests this thread opened or that you attached to it, by URL. */
   prs: string[]
   /** Last known state of the thread's ticket and pull requests. */
@@ -708,6 +710,44 @@ export function findPrUrls(text: string): string[] {
     found.add(`https://${match[1].toLowerCase()}/${match[2]}/${match[3]}/pull/${match[4]}`)
   }
   return [...found]
+}
+
+/** A GitHub issue, as linked in a thread's first message. Title and state come from GitHub when it can be asked. */
+export interface IssueRef {
+  url: string
+  host: string
+  owner: string
+  repo: string
+  number: number
+  title?: string
+  state?: 'open' | 'closed'
+}
+
+// Only GitHub: github.com, or an Enterprise host with "github" in its name.
+const ISSUE_URL = /https:\/\/((?:[A-Za-z0-9-]+\.)*github\.[A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/(\d+)/i
+
+/** The first GitHub issue linked in a piece of text, such as https://github.com/acme/api/issues/61. */
+export function findIssue(text: string): IssueRef | undefined {
+  const match = ISSUE_URL.exec(text)
+  if (!match) return undefined
+  const host = match[1].toLowerCase()
+  return { url: `https://${host}/${match[2]}/${match[3]}/issues/${match[4]}`, host, owner: match[2], repo: match[3], number: Number(match[4]) }
+}
+
+/** Text with each issue link cut down to its number, "#61": a link is no name for a thread. */
+export function shortenIssueLinks(text: string): string {
+  return text.replace(new RegExp(ISSUE_URL, 'gi'), (_all, _host, _owner, _repo, number: string) => `#${number}`)
+}
+
+/** What a thread is filed under, shown before its title: its ticket key, or "61 -" for GitHub issue 61. */
+export function keyLabel(thread: Pick<Thread, 'ticket' | 'issue'>): string {
+  return thread.ticket || (thread.issue ? `${thread.issue.number} -` : '')
+}
+
+/** A thread's name as you read it: "SHOP-482 title" for a ticket, "61 - title" for a GitHub issue. */
+export function threadName(thread: Pick<Thread, 'ticket' | 'issue' | 'title'>): string {
+  const key = keyLabel(thread)
+  return key ? `${key} ${thread.title}` : thread.title
 }
 
 const TICKET_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b/

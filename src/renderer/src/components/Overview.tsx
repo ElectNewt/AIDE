@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { Thread } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { ago, BUCKET_LABEL, bucketOf, fullTitle, loadLevel, loadNote, overlapsFor, placeLabel, sortByRecent, statusLabel, type Bucket } from '../util'
-import { Badges } from './icons'
+import { Badges, ThreadKey } from './icons'
 import { useNow } from './Sidebar'
 
 const ORDER: Bucket[] = ['needs', 'working', 'open', 'parked']
@@ -19,7 +19,7 @@ function Card({ thread, now }: { thread: Thread; now: number }): React.JSX.Eleme
         </span>
       </div>
       <div className="card-title">
-        {thread.ticket && <span className="ticket-key">{thread.ticket}</span>} {thread.title}
+        <ThreadKey thread={thread} /> {thread.title}
       </div>
       <div className="card-summary">
         {thread.run === 'working'

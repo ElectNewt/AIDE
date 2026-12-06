@@ -171,6 +171,27 @@ export async function signIn(ctx: IntegrationContext): Promise<GithubAuth> {
   return auth(ctx)
 }
 
+/* ---------- issues ---------- */
+
+/**
+ * An issue's title and state, for naming the thread that works on it. Asks
+ * only where GitHub is switched on for the thread's project, and with the
+ * same sign-in as for pull requests.
+ */
+export async function issue(
+  ref: { host: string; owner: string; repo: string; number: number },
+  ctx: IntegrationContext
+): Promise<{ title: string; state: 'open' | 'closed' } | undefined> {
+  if (!ctx.settings.github.enabled || !isGithubHost(ref.host)) return undefined
+  const token = await tokenFor(ref.host, ctx)
+  const found = await getJson<{ title?: string; state?: string }>(
+    `${apiBase(ref.host)}/repos/${ref.owner}/${ref.repo}/issues/${ref.number}`,
+    headers(token)
+  )
+  const title = found.title?.replace(/\s+/g, ' ').trim()
+  return title ? { title, state: found.state === 'closed' ? 'closed' : 'open' } : undefined
+}
+
 /* ---------- pull requests ---------- */
 
 function describe(pr: PullRequest): { status: string; tone: Tone; state: LinkState } {

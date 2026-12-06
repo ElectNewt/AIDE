@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AppState, Item, Project, Repo, SearchHit, SecretName, Settings, Thread, ThreadFile } from '../shared/types'
 import { describeTool } from '../shared/tools'
+import { findIssue } from '../shared/types'
 
 const DEFAULT_SETTINGS: Settings = {
   theme: 'light',
@@ -136,6 +137,11 @@ export class Store {
     thread.model ??= ''
     thread.effort ??= ''
     thread.ticket ??= ''
+    // Threads started from an issue link before issues named them.
+    if (!thread.issue) {
+      const issue = findIssue(thread.goal ?? '')
+      if (issue) thread.issue = issue
+    }
     thread.mcp ??= []
     thread.queue ??= []
     thread.prs ??= []

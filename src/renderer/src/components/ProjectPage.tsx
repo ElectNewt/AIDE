@@ -3,7 +3,7 @@ import type { Effort, PermissionMode, Project, ProjectConfig } from '../../../sh
 import { EFFORTS, projectChain, projectSubtree, resolveConfig } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { ago, bucketOf, modelName, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
-import { Icon, StateIcon } from './icons'
+import { Icon, StateIcon, ThreadKey } from './icons'
 import { MODES, ModelOptions } from './Pickers'
 import { StatusMark, useNow } from './Sidebar'
 
@@ -195,8 +195,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
             <button key={thread.id} className="pp-thread" onClick={() => select(thread.id)}>
               <StatusMark thread={thread} />
               <span className="pp-thread-title">
-                {thread.ticket && <span className="ticket-key">{thread.ticket} </span>}
-                {thread.title}
+                <ThreadKey thread={thread} /> {thread.title}
               </span>
               <span className={`status-text status-${bucketOf(thread)}`}>{statusLabel(thread)}</span>
               <span className="muted small pp-thread-where">

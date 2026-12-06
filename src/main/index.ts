@@ -18,7 +18,7 @@ import type {
   ThreadRepo,
   ThreadSuggestion
 } from '../shared/types'
-import { findTicketKey, parsePrUrl, projectChain, projectSubtree, resolveConfig } from '../shared/types'
+import { findIssue, findTicketKey, parsePrUrl, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName } from '../shared/types'
 import { AgentManager } from './agent'
 import * as git from './git'
 import { anyEnabled, hasTickets, linksFor, lookupTicket, ticketAncestors } from './integrations'
@@ -47,7 +47,7 @@ function touch(thread: Thread): void {
 function notify(thread: Thread, body: string): void {
   if (!store.state.settings.notifications || !Notification.isSupported()) return
   if (win?.isFocused() && visible.has(thread.id)) return
-  const notification = new Notification({ title: `${thread.ticket ? thread.ticket + ' ' : ''}${thread.title}`, body, silent: false })
+  const notification = new Notification({ title: threadName(thread), body, silent: false })
   notification.on('click', () => {
     if (!win) return
     if (win.isMinimized()) win.restore()
@@ -353,12 +353,47 @@ async function ticketFromBranch(thread: Thread): Promise<void> {
   }
 }
 
+/** When each thread's issue was last read from GitHub. */
+const issueReadAt = new Map<string, number>()
+
+/** An issue's title as a thread title. */
+const issueTitle = (title: string): string => (title.length > 100 ? title.slice(0, 99) + '…' : title)
+
+/**
+ * A thread that works on a GitHub issue is named after it: the number, then
+ * the issue's own title. The title is read where the thread's project lets
+ * AIDE ask GitHub; until then the thread keeps the name it has.
+ */
+async function nameByIssue(thread: Thread, maxAgeMs = 5 * 60_000): Promise<void> {
+  const ref = thread.issue
+  if (!ref || Date.now() - (issueReadAt.get(thread.id) ?? 0) < maxAgeMs) return
+  issueReadAt.set(thread.id, Date.now())
+  const found = await github.issue(ref, integrationContext(thread.projectId)).catch(() => undefined)
+  if (!found || !store.thread(thread.id)) return
+  const was = ref.title
+  let changed = found.title !== was || found.state !== ref.state
+  ref.title = found.title
+  ref.state = found.state
+  // The issue's title becomes the thread's, unless you gave the thread a name of your own. A name that
+  // only repeats the number ("work on 97") stood in for this one. Later, the title follows the issue
+  // for as long as the thread still carries it.
+  const standIn = new RegExp(`(^|\\D)${ref.number}(\\D|$)`).test(thread.title)
+  const follows = was === undefined ? !thread.titleEdited || standIn : thread.title === issueTitle(was)
+  if (!thread.ticket && follows && thread.title !== issueTitle(found.title)) {
+    thread.title = issueTitle(found.title)
+    thread.titleEdited = false
+    changed = true
+  }
+  if (changed) touch(thread)
+}
+
 /** Asks the enabled integrations about a thread, remembers the answer and tells the window. */
 function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
   const running = linkWork.get(thread.id)
   if (running) return running
   const work = (async (): Promise<LinkGroup[]> => {
     await ticketFromBranch(thread)
+    await nameByIssue(thread).catch(() => undefined)
     const groups = await linksFor(thread, integrationContext(thread.projectId))
     if (!store.thread(thread.id)) return groups
     linkCache.set(thread.id, { at: Date.now(), groups })
@@ -616,10 +651,23 @@ const api: Api = {
 
     const id = randomUUID()
     const ticket = (input.ticket.trim().toUpperCase() || (hasTickets(integrationContext(item.id)) ? findTicketKey(prompt) : '')).slice(0, 40)
+    // A GitHub issue linked in the message names the thread: its number, then its title. Wait a moment
+    // for GitHub, so the branch carries the name too; without an answer the name comes later.
+    const issue = findIssue(prompt)
+    if (issue && !ticket) {
+      const found = await Promise.race([
+        github.issue(issue, integrationContext(item.id)).catch(() => undefined),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 4000))
+      ])
+      if (found) {
+        Object.assign(issue, found)
+        issueReadAt.set(id, Date.now())
+      }
+    }
     // The ticket key is shown beside the title and leads the branch name; do not repeat it in either.
-    const title = titleFrom(stripTicket(prompt, ticket))
+    const title = issue?.title && !ticket ? issueTitle(issue.title) : titleFrom(stripTicket(shortenIssueLinks(prompt), ticket))
     // One name for the thread's workspace folder and its branch in every repository.
-    const name = `${ticket ? ticket + '-' : ''}${git.slugify(title)}-${id.slice(0, 6)}`
+    const name = `${ticket ? ticket + '-' : issue ? issue.number + '-' : ''}${git.slugify(title)}-${id.slice(0, 6)}`
     const isolated = input.isolated && available.some((repo) => repo.isGit)
 
     const now = Date.now()
@@ -643,6 +691,7 @@ const api: Api = {
       effort: input.effort ?? '',
       queue: [],
       ticket,
+      ...(issue ? { issue } : {}),
       prs: [],
       badges: [],
       mcp: [],

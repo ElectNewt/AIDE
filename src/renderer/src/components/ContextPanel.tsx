@@ -114,7 +114,18 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
   const tickets = useStore((s) => s.settings.jira.enabled)
   const [editing, setEditing] = useState<string | null>(null)
   const [open, toggle] = useFold('feature', true)
-  if (!tickets && !thread.ticket) return null
+  if (!tickets && !thread.ticket && !thread.issue) return null
+  // The GitHub issue this thread was started from, shown the way a ticket is.
+  const issue: LinkItem | undefined = thread.issue && {
+    id: thread.issue.url,
+    kind: 'ticket',
+    relation: 'Issue',
+    label: `${thread.issue.repo}#${thread.issue.number}`,
+    title: thread.issue.title ?? '',
+    url: thread.issue.url,
+    state: thread.issue.state === 'closed' ? 'done' : thread.issue.state === 'open' ? 'todo' : undefined,
+    status: thread.issue.state === 'closed' ? 'Closed' : thread.issue.state === 'open' ? 'Open' : undefined
+  }
 
   const group = groups.find((g) => g.integration === 'jira')
   const ticket = group?.items.find((item) => item.relation === 'Ticket')
@@ -142,7 +153,7 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
         }
       >
         Feature
-        {!open && thread.ticket && <span className="ticket-key">{thread.ticket}</span>}
+        {!open && (thread.ticket || issue) && <span className="ticket-key">{thread.ticket || issue?.label}</span>}
       </Head>
       {open && (
         <>
@@ -164,6 +175,7 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
               }}
             />
           )}
+          {issue && <TicketRow item={issue} />}
           {ticket ? (
             <TicketRow item={ticket} />
           ) : thread.ticket ? (
@@ -175,7 +187,8 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
               {tickets && !loaded && <span className="link-meta">Reading the ticket…</span>}
             </div>
           ) : (
-            editing === null && (
+            editing === null &&
+            !issue && (
               <p className="muted small">
                 No ticket. One links itself when its key is in your first message or in the branch name.
               </p>

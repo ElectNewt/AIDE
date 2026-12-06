@@ -46,6 +46,11 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   thread stands and your note to self. Then its ticket, and the repositories this thread uses: branch,
   pull request and only the files this thread changed. Every section folds away with a click on its
   heading, each repository folds down to its name, and a long list of files shows its first twelve.
+- **Named after the issue.** Start a thread with a link to a GitHub issue and the thread is called by it:
+  the number, then the issue's own title, as in *61 - Unify the login bar*. The branch gets the same name
+  and the issue shows under *Feature*. The title is read with the GitHub sign-in AIDE already has, so
+  private repositories work; with GitHub switched off the number still shows and the title comes from the
+  thread's summary.
 - **It does not keep asking.** New threads start in *Allow all*: the agent works without asking for
   permission. Settings, a project or a thread can choose *Edits allowed*, *Ask first* or *Plan only*
   instead. When a thread does ask, *Always allow commands* (or file changes, web access, a server's tools)

@@ -12,7 +12,7 @@ import type {
 } from '../../../shared/types'
 import { api, attempt, isMac, useStore } from '../store'
 import { BUCKET_LABEL, bucketOf, effortChoices, fullTitle, shownEffort, shownModel, sortByRecent, statusLabel, type Bucket } from '../util'
-import { Badges } from './icons'
+import { Badges, ThreadKey } from './icons'
 import { ModelOptions } from './Pickers'
 
 function Modal({
@@ -102,7 +102,7 @@ export function Switcher(): React.JSX.Element {
     )
     if (!q) return sorted
     return sorted.filter((t) =>
-      [t.title, t.goal, t.recap?.summary, t.note, t.ticket, t.ticketTitle, ...t.repos.map((r) => r.name)]
+      [t.title, t.goal, t.recap?.summary, t.note, t.ticket, t.ticketTitle, t.issue && `#${t.issue.number}`, ...t.repos.map((r) => r.name)]
         .join(' ')
         .toLowerCase()
         .includes(q)
@@ -161,7 +161,7 @@ export function Switcher(): React.JSX.Element {
             >
               <span className={`dot dot-${bucket} ${thread.run === 'error' ? 'dot-error' : ''}`} />
               <span className="switch-title">
-                {thread.ticket && <span className="ticket-key">{thread.ticket}</span>} {thread.title}
+                <ThreadKey thread={thread} /> {thread.title}
               </span>
               <Badges badges={thread.badges} />
               <span className="muted small">{bucket === 'needs' ? statusLabel(thread) : BUCKET_LABEL[bucket]}</span>

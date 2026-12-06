@@ -8,7 +8,7 @@ import { api, attempt, useStore } from '../store'
 import { bucketOf, duration, elapsed, placeLabel, statusLabel, tokens, usageLevel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
 import { DiffView } from './DiffView'
-import { Badges, Icon, Ring } from './icons'
+import { Badges, Icon, Ring, ThreadKey } from './icons'
 import { RunPickers } from './Pickers'
 import { StatusMark } from './Sidebar'
 
@@ -586,11 +586,7 @@ function Header({ thread, inSplit }: { thread: Thread; inSplit: boolean }): Reac
       <div className="thread-head-main">
         <div className="title-line">
           <StatusMark thread={thread} />
-          {thread.ticket && (
-            <span className="ticket-key title-ticket" title={thread.ticketTitle}>
-              {thread.ticket}
-            </span>
-          )}
+          <ThreadKey thread={thread} className="title-ticket" />
           <input
             className="title-input"
             value={title}

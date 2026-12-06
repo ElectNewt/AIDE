@@ -4,7 +4,7 @@ import { projectSubtree } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, isMac, useStore } from '../store'
 import { ago, BUCKET_LABEL, bucketOf, loadLevel, loadNote, overlapsFor, placeLabel, repoNames, resetsIn, sortByRecent, usageLevel, type Bucket } from '../util'
-import { Badges, Icon, StateIcon } from './icons'
+import { Badges, Icon, StateIcon, ThreadKey } from './icons'
 
 const MOD = isMac ? '⌘' : 'Ctrl+'
 const ORDER: Bucket[] = ['needs', 'working', 'open', 'parked', 'done']
@@ -125,8 +125,7 @@ function ThreadRow({ thread, now, depth }: { thread: Thread; now: number; depth?
       <span className="row-body">
         <span className="row-line">
           <span className="row-title">
-            {thread.ticket && <span className="ticket-key">{thread.ticket} </span>}
-            {thread.title}
+            <ThreadKey thread={thread} /> {thread.title}
           </span>
           <span className="row-time">{ago(thread.updatedAt, now)}</span>
         </span>

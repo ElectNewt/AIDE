@@ -510,6 +510,13 @@ export class AgentManager {
           'Reference that key in commit messages and pull request titles.'
       )
     }
+    if (thread.issue) {
+      const { owner, repo, number, title, url } = thread.issue
+      parts.push(
+        `This work is GitHub issue ${owner}/${repo}#${number}${title ? ` ("${title}")` : ''}: ${url}. ` +
+          `Mention #${number} in the pull request description, so the two are linked.`
+      )
+    }
     const standing = this.host.instructionsFor(thread)
     if (standing) parts.unshift(standing)
     return parts.length ? parts.join('\n\n') : undefined
@@ -1295,7 +1302,9 @@ export class AgentManager {
 
     thread.recapPending = false
     if (summary) thread.recap = { summary, next, updatedAt: Date.now() }
-    if (title && !thread.titleEdited) thread.title = title
+    // A thread named after its GitHub issue keeps that name.
+    const named = Boolean(thread.issue?.title) && !thread.ticket
+    if (title && !thread.titleEdited && !named) thread.title = title
     this.host.touch(thread)
   }
 }

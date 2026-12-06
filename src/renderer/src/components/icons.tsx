@@ -1,4 +1,5 @@
-import type { LinkBadge, LinkState } from '../../../shared/types'
+import type { LinkBadge, LinkState, Thread } from '../../../shared/types'
+import { keyLabel } from '../../../shared/types'
 
 const DOT = 1.6
 
@@ -83,6 +84,17 @@ export function StateIcon({
       {title && <title>{title}</title>}
       {shape(kind, state)}
     </svg>
+  )
+}
+
+/** What a thread is filed under, before its title: the ticket key, or "61 -" for its GitHub issue. */
+export function ThreadKey({ thread, className = '' }: { thread: Thread; className?: string }): React.JSX.Element | null {
+  const label = keyLabel(thread)
+  if (!label) return null
+  return (
+    <span className={`ticket-key ${className}`} title={thread.ticket ? thread.ticketTitle : thread.issue?.url}>
+      {label}
+    </span>
   )
 }
 

@@ -1,4 +1,4 @@
-import { projectChain } from '../../shared/types'
+import { projectChain, threadName } from '../../shared/types'
 import type { Project, Effort, ModelOption, Thread, ThreadFile } from '../../shared/types'
 import { EFFORTS } from '../../shared/types'
 
@@ -97,9 +97,9 @@ export function repoNames(thread: Thread): string {
 }
 
 /** Where a thread works: its project, and the repositories it has picked up there so far. */
-/** A thread's name as you read it: its ticket number, then its title. */
+/** A thread's name as you read it: its ticket key or issue number, then its title. */
 export function fullTitle(thread: Thread): string {
-  return thread.ticket ? `${thread.ticket} ${thread.title}` : thread.title
+  return threadName(thread)
 }
 
 export function placeLabel(thread: Thread, projects: Project[]): string {
