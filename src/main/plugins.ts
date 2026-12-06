@@ -149,12 +149,12 @@ function readPlugin(dir: string): Omit<Plugin, 'id' | 'enabled'> {
  * folders you added. A folder you add is a plugin itself, or holds one per
  * subfolder.
  */
-export function scan(settings: PluginSettings): Plugin[] {
+export function scan(settings: PluginSettings, home = homeFolder()): Plugin[] {
   const dirs: string[] = []
   const take = (dir: string): void => {
     if (!dirs.some((seen) => pathKey(seen) === pathKey(dir))) dirs.push(dir)
   }
-  for (const root of [homeFolder(), ...settings.folders]) {
+  for (const root of [home, ...settings.folders]) {
     try {
       if (fs.existsSync(path.join(root, MANIFEST))) {
         take(root)

@@ -12,6 +12,9 @@
     "postinstall": "node node_modules/electron/install.js",
     "icons": "electron scripts/make-icons.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:e2e": "electron-vite build --outDir out.test && vitest run --config vitest.e2e.config.mts",
+    "check": "npm run typecheck && npm test && npm run test:e2e",
     "shortcut": "electron-vite build && node scripts/shortcut.mjs",
     "dist:win": "electron-vite build && electron-builder --win",
     "dist:mac": "electron-vite build && electron-builder --mac"
@@ -32,12 +35,14 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "highlight.js": "^11.12.0",
+    "playwright-core": "^1.65.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
+    "vitest": "^5.1.2",
     "zustand": "^5.1.0"
   }
 }

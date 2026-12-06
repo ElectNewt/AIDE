@@ -676,6 +676,19 @@ but only takes the changes: you start `npm run dev` again yourself.
 If `npm run dev` reports `Electron uninstall`, the Electron download was skipped; run
 `node node_modules/electron/install.js` once.
 
+Before you keep a change:
+
+```
+npm run typecheck   the types, in both halves of the app
+npm test            the unit tests: a few seconds
+npm run test:e2e    builds a copy into out.test/, starts it on empty data and clicks through it
+npm run check       all three
+```
+
+The tests use folders of their own for data, home folder and repositories, and never start an agent, so
+they touch nothing of your AIDE and use nothing of your Claude plan. `CLAUDE.md` says where things are
+and how to add to them; it is written for an agent working on this code, and reads fine for a person.
+
 ## Build an installer
 
 An installed copy does not update itself; for that, run AIDE from a checkout as above.
@@ -713,11 +726,16 @@ src/main       Electron main process
   projects.ts    finds the repositories in a project's folders
   agent.ts       agent sessions (Claude Agent SDK), permissions, recaps
   git.ts         worktrees, changed files, diffs
+  plugins.ts     reads plugins and runs their commands
+  updates.ts     looks for a newer AIDE in the checkout it runs from
   terminal.ts    one shell per thread (node-pty)
   store.ts       persistence (JSON state + one transcript file per thread), encrypted tokens
   integrations/  optional links to outside systems (Jira, GitHub)
 src/preload    the narrow bridge exposed to the UI
 src/renderer   React UI
+scripts        finishing an update, the desktop shortcut, the icons
+examples       the sample plugin
+e2e            the test that starts the real app
 ```
 
 State lives in the app's user-data folder (`%APPDATA%\AIDE` on Windows,

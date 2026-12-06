@@ -1869,10 +1869,11 @@ const devIcon = app.isPackaged
 /**
  * Windows takes the icon for the taskbar and for notifications from the Start Menu shortcut that carries
  * the app's id. An installed AIDE has its own; while developing, Electron makes one so that notifications
- * work, with Electron's icon. Give that one this app's icon.
+ * work, with Electron's icon. Give that one this app's icon. A run that keeps its data apart (a test) leaves
+ * your Start Menu alone too.
  */
 function ownDevShortcut(): void {
-  if (!devIcon || process.platform !== 'win32') return
+  if (!devIcon || process.platform !== 'win32' || process.env.AIDE_USER_DATA) return
   try {
     const dir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
     for (const name of fs.readdirSync(dir)) {
