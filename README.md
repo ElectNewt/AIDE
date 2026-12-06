@@ -45,7 +45,8 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Only this thread's things.** The side panel starts with what you need when you come back: where the
   thread stands and your note to self. Then its ticket, and the repositories this thread uses: branch,
   pull request and only the files this thread changed. Every section folds away with a click on its
-  heading, each repository folds down to its name, and a long list of files shows its first twelve.
+  heading, each repository folds down to its name and the icon of its pull request, which opens the pull
+  request when you click it, and a long list of files shows its first twelve.
 - **Panels as wide as you like.** Drag the edge of the left panel or of the side panel to resize it; the
   width is remembered, and a double-click on the edge brings back the usual one.
 - **Named after the issue.** Start a thread with a link to a GitHub issue and the thread is called by it:

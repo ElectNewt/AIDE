@@ -296,7 +296,17 @@ function RepoBlock({
         {folded &&
           prs.map(
             (item) =>
-              item.kind && item.state && <StateIcon key={item.id} kind={item.kind} state={item.state} title={`${item.label} · ${item.status ?? item.state}`} />
+              item.kind &&
+              item.state && (
+                <button
+                  key={item.id}
+                  className="icon-btn tiny pr-open"
+                  title={`${item.label} · ${item.status ?? item.state}. Click to open it in the browser`}
+                  onClick={() => void attempt(api.openExternal(item.url))}
+                >
+                  <StateIcon kind={item.kind} state={item.state} />
+                </button>
+              )
           )}
         {changes && changes.length > 0 && (
           <span className="repo-stat">
