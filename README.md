@@ -46,6 +46,8 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   thread stands and your note to self. Then its ticket, and the repositories this thread uses: branch,
   pull request and only the files this thread changed. Every section folds away with a click on its
   heading, each repository folds down to its name, and a long list of files shows its first twelve.
+- **Panels as wide as you like.** Drag the edge of the left panel or of the side panel to resize it; the
+  width is remembered, and a double-click on the edge brings back the usual one.
 - **Named after the issue.** Start a thread with a link to a GitHub issue and the thread is called by it:
   the number, then the issue's own title, as in *61 - Unify the login bar*. The branch gets the same name
   and the issue shows under *Feature*. The title is read with the GitHub sign-in AIDE already has, so
@@ -89,7 +91,8 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   skills; the thread's panel lists them too.
 - **Your MCP servers.** Threads load the same user, project and plugin configuration Claude Code does, so
   the MCP servers you already have are available. Each thread lists them with their connection status, and
-  a server that needs a sign-in gets a **Sign in** button that runs its sign-in in your browser.
+  a server that needs a sign-in gets a **Sign in** button that runs its sign-in in your browser. One you
+  never sign in to is not flagged: only a server that failed to connect is marked.
 - **Commit, push, pull request.** From the thread: commit its changes, push its branch and open the pull
   request, per repository. The pull request then shows up in the thread's links.
 - **Light or dark.** Light by default; Settings has the choice, including following the system.

@@ -2166,10 +2166,33 @@ body {
 }
 
 .app {
-  grid-template-columns: 268px minmax(0, 1fr);
+  position: relative;
+  grid-template-columns: var(--side, 268px) minmax(0, 1fr);
 }
 .app.with-context {
-  grid-template-columns: 268px minmax(0, 1fr) 328px;
+  grid-template-columns: var(--side, 268px) minmax(0, 1fr) var(--context, 328px);
+}
+.sidebar {
+  min-width: 0;
+}
+/* A side panel's edge, to drag. It lies over the border, clear of the scrollbar beside it, and takes no room of its own. */
+.panel-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 6;
+  cursor: ew-resize;
+}
+.panel-edge.left {
+  left: calc(var(--side, 268px) - 2px);
+}
+.panel-edge.right {
+  right: calc(var(--context, 328px) - 5px);
+}
+.panel-edge:hover,
+.panel-edge.dragging {
+  background: linear-gradient(to right, transparent 1px, color-mix(in srgb, var(--accent) 55%, transparent) 1px, color-mix(in srgb, var(--accent) 55%, transparent) 4px, transparent 4px);
 }
 
 .icon,
@@ -3533,4 +3556,7 @@ button.ticket-row:hover {
   border-radius: 8px;
   background: #fff;
   box-shadow: 0 12px 48px rgb(0 0 0 / 0.4);
+}
+.attention-dot.failed {
+  background: var(--danger);
 }

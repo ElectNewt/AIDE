@@ -67,6 +67,62 @@ function SplitView({ left, right }: { left: string; right: string }): React.JSX.
   )
 }
 
+/** The two panels beside the thread. Their widths are yours to set, by dragging their edges. */
+const PANELS = {
+  left: { key: 'aide.sidebar', usual: 268, least: 200 },
+  right: { key: 'aide.context', usual: 328, least: 260 }
+} as const
+type PanelSide = keyof typeof PANELS
+/** Room the thread in the middle always keeps. */
+const MIDDLE_LEAST = 380
+
+/** A width the window has room for, with the other panel as wide as it is. */
+function panelWithin(side: PanelSide, width: number, other: number): number {
+  const { least } = PANELS[side]
+  const most = Math.max(least, Math.min(720, window.innerWidth - other - MIDDLE_LEAST))
+  return Math.max(least, Math.min(most, Math.round(width)))
+}
+const savedPanel = (side: PanelSide): number => Number(localStorage.getItem(PANELS[side].key)) || PANELS[side].usual
+
+/** The edge of a side panel: drag it to make the panel wider or narrower, double-click for the usual width. */
+function PanelEdge({ side, fit, setWidth }: { side: PanelSide; fit: (width: number) => number; setWidth: (width: number) => void }): React.JSX.Element {
+  const [dragging, setDragging] = useState(false)
+  const { key, usual } = PANELS[side]
+  const keep = (value: number): void => {
+    if (value === usual) localStorage.removeItem(key)
+    else localStorage.setItem(key, String(value))
+  }
+  const drag = (e: React.MouseEvent): void => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    let latest: number | undefined
+    setDragging(true)
+    const move = (ev: MouseEvent): void => {
+      latest = fit(side === 'left' ? ev.clientX : window.innerWidth - ev.clientX)
+      setWidth(latest)
+    }
+    const up = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      setDragging(false)
+      if (latest !== undefined) keep(latest)
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+  return (
+    <div
+      className={`panel-edge ${side} ${dragging ? 'dragging' : ''}`}
+      title="Drag to resize. Double-click for the usual width"
+      onMouseDown={drag}
+      onDoubleClick={() => {
+        setWidth(fit(usual))
+        keep(usual)
+      }}
+    />
+  )
+}
+
 export function App(): React.JSX.Element | null {
   const ready = useStore((s) => s.ready)
   const selected = useStore((s) => (s.selectedId ? s.threads[s.selectedId] : undefined))
@@ -76,6 +132,20 @@ export function App(): React.JSX.Element | null {
   const showContext = useStore((s) => s.showContext)
   const dialog = useStore((s) => s.dialog)
   const error = useStore((s) => s.error)
+  const [widths, setWidths] = useState(() => {
+    const left = panelWithin('left', savedPanel('left'), PANELS.right.least)
+    return { left, right: panelWithin('right', savedPanel('right'), left) }
+  })
+
+  // A window made smaller takes the panels down with it; made larger again, they return to what you set.
+  useEffect(() => {
+    const fit = (): void => {
+      const left = panelWithin('left', savedPanel('left'), PANELS.right.least)
+      setWidths({ left, right: panelWithin('right', savedPanel('right'), left) })
+    }
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [])
 
   useEffect(() => {
     if (!started) {
@@ -125,8 +195,16 @@ export function App(): React.JSX.Element | null {
   const context = selected && showContext
 
   return (
-    <div className={`app ${context ? 'with-context' : ''}`}>
+    <div
+      className={`app ${context ? 'with-context' : ''}`}
+      style={{ '--side': `${widths.left}px`, '--context': `${widths.right}px` } as React.CSSProperties}
+    >
       <Sidebar />
+      <PanelEdge
+        side="left"
+        fit={(width) => panelWithin('left', width, context ? widths.right : 0)}
+        setWidth={(left) => setWidths((now) => ({ ...now, left }))}
+      />
       <main className={`main ${split ? 'split' : ''}`}>
         {split ? (
           <SplitView left={split[0]} right={split[1]} />
@@ -141,6 +219,13 @@ export function App(): React.JSX.Element | null {
         )}
       </main>
       {context && <ContextPanel key={selected.id} thread={selected} />}
+      {context && (
+        <PanelEdge
+          side="right"
+          fit={(width) => panelWithin('right', width, widths.left)}
+          setWidth={(right) => setWidths((now) => ({ ...now, right }))}
+        />
+      )}
 
       {dialog === 'switcher' && <Switcher />}
       {dialog === 'settings' && <SettingsDialog />}

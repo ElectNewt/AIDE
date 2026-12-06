@@ -728,7 +728,7 @@ function Plan({ thread }: { thread: Thread }): React.JSX.Element | null {
 
 const MCP_TONE: Record<string, string> = {
   connected: 'done',
-  'needs-auth': 'warn',
+  'needs-auth': 'neutral',
   failed: 'danger',
   pending: 'neutral',
   disabled: 'neutral'
@@ -753,8 +753,8 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
   const [refreshing, setRefreshing] = useState(false)
   if (!thread.mcp.length) return null
   const connected = thread.mcp.filter((s) => s.status === 'connected').length
-  const needsCare = (status: string): boolean => status === 'failed' || status === 'needs-auth'
-  const troubled = thread.mcp.filter((server) => needsCare(server.status)).length
+  // A server you have not signed in to is not a problem: many are never used. Only one that broke is marked.
+  const failed = thread.mcp.filter((server) => server.status === 'failed').length
   const shown = open ? [...thread.mcp].sort((a, b) => Number(a.status === 'connected') - Number(b.status === 'connected')) : []
 
   const signIn = async (server: string): Promise<void> => {
@@ -785,9 +785,7 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
         <span className="count">
           {connected}/{thread.mcp.length}
         </span>
-        {!open && troubled > 0 && (
-          <span className="attention-dot" title={`${troubled} ${troubled === 1 ? 'server needs' : 'servers need'} a sign-in or failed to connect`} />
-        )}
+        {!open && failed > 0 && <span className="attention-dot failed" title={`${failed} ${failed === 1 ? 'server' : 'servers'} failed to connect`} />}
       </Head>
       <ul className="mcp">
         {shown.map((server) => (
