@@ -314,6 +314,7 @@ export const github: Integration = {
         meta: [pr.head?.ref, pr.user?.login].filter(Boolean).join(' · ') || undefined,
         removable,
         repoId,
+        headSha: pr.head?.sha,
         ...state
       }
       byUrl.set(pr.html_url, item)

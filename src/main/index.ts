@@ -12,6 +12,7 @@ import type {
   LinkGroup,
   Project,
   Repo,
+  ResolvedConfig,
   ShipRepo,
   ShipResult,
   Thread,
@@ -25,6 +26,7 @@ import * as git from './git'
 import { anyEnabled, hasTickets, linksFor, lookupTicket, ticketAncestors } from './integrations'
 import * as github from './integrations/github'
 import type { IntegrationContext } from './integrations/types'
+import * as prepare from './prepare'
 import { isInside, pathKey, syncRepos } from './projects'
 import { Store } from './store'
 import { Terminals } from './terminal'
@@ -267,6 +269,114 @@ async function refreshTicketProjects(): Promise<void> {
   }
 }
 
+/* ---- making a new worktree ready to work in ---- */
+
+/** What a worktree that was just made got, and what still has to run in it. */
+interface Prep {
+  copied: string[]
+  commands: string[]
+}
+
+interface SetupJob {
+  repoId: string
+  done: Promise<void>
+  kill(): void
+}
+
+/** Worktrees whose setup has not started, because their thread was not there yet to be told about it. */
+const unprepared = new WeakMap<ThreadRepo, Prep>()
+/** Setup commands running in new worktrees, by thread. */
+const setups = new Map<string, Set<SetupJob>>()
+/** New threads whose first message waits until their worktrees are ready. */
+const heldForSetup = new Set<string>()
+
+function isPreparing(threadId: string): boolean {
+  return Boolean(setups.get(threadId)?.size)
+}
+
+/** What applies to a repository in a thread: the thread's project, or the repository's own when it comes from elsewhere. */
+function configFor(thread: Thread, repo: Repo): ResolvedConfig {
+  const own = projectChain(store.state.projects, thread.projectId).some((project) => project.id === repo.projectId)
+  return resolveConfig(store.state.projects, store.state.settings, own ? thread.projectId : repo.projectId)
+}
+
+function listed(names: string[]): string {
+  return names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')
+}
+
+function took(seconds: number): string {
+  return seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`
+}
+
+/**
+ * Runs the project's setup commands in a worktree that was just made, in the
+ * background, and says in the conversation how it went. The repository shows
+ * as "preparing" meanwhile.
+ */
+function beginSetup(thread: Thread, entry: ThreadRepo): void {
+  const prep = unprepared.get(entry)
+  if (!prep) return
+  unprepared.delete(entry)
+  const copied = prep.copied.length ? `copied ${listed(prep.copied)} from your checkout` : ''
+  if (!prep.commands.length) {
+    if (copied) agents.note(thread.id, `Prepared ${entry.name}: ${copied}.`)
+    return
+  }
+  let current: { kill(): void } | undefined
+  let stopped = false
+  const work = async (): Promise<void> => {
+    agents.note(thread.id, `Preparing ${entry.name}: ${copied ? `${copied}, ` : ''}running ${prep.commands.join(', then ')}.`)
+    let seconds = 0
+    for (const command of prep.commands) {
+      if (stopped) break
+      entry.preparing = command
+      touch(thread)
+      const running = prepare.run(entry.cwd, command)
+      current = running
+      const result = await running.done
+      seconds += result.seconds
+      if (result.ok || stopped) continue
+      const end = result.tail.split('\n').slice(-12).join('\n')
+      entry.setupFailed = `${command} ended with an error.${end ? `\n${end}` : ''}`
+      break
+    }
+    entry.preparing = undefined
+    if (!store.thread(thread.id) || stopped) return
+    if (entry.setupFailed) agents.note(thread.id, `Setting up ${entry.name} failed: ${entry.setupFailed}`, 'error')
+    else agents.note(thread.id, `${entry.name} is ready${seconds >= 1 ? `, after ${took(seconds)}` : ''}.`)
+    touch(thread)
+  }
+  const jobs = setups.get(thread.id) ?? new Set<SetupJob>()
+  setups.set(thread.id, jobs)
+  const job: SetupJob = {
+    repoId: entry.repoId,
+    done: Promise.resolve(),
+    kill: () => {
+      stopped = true
+      current?.kill()
+    }
+  }
+  jobs.add(job)
+  entry.setupFailed = undefined
+  entry.preparing = prep.commands[0]
+  job.done = work()
+    .catch(() => undefined)
+    .finally(() => {
+      entry.preparing = undefined
+      jobs.delete(job)
+      if (!jobs.size) setups.delete(thread.id)
+      // The first message waited for this.
+      if (!isPreparing(thread.id) && heldForSetup.delete(thread.id) && store.thread(thread.id) && !agents.isRunning(thread.id)) agents.send(thread.id, '')
+    })
+}
+
+/** Resolves when a repository's setup has finished, or after a while if it takes long. */
+function settled(threadId: string, repoId: string, withinMs: number): Promise<void> {
+  const jobs = [...(setups.get(threadId) ?? [])].filter((job) => job.repoId === repoId)
+  if (!jobs.length) return Promise.resolve()
+  return Promise.race([Promise.all(jobs.map((job) => job.done)).then(() => undefined), new Promise<void>((resolve) => setTimeout(resolve, withinMs).unref())])
+}
+
 /** One at a time per thread, so two repositories opened at once never land in the same folder. */
 const opening = new Map<string, Promise<unknown>>()
 
@@ -299,6 +409,12 @@ function openRepo(thread: Thread, repo: Repo, base?: string): Promise<ThreadRepo
       entry.branch = worktree.branch
       entry.baseSha = worktree.baseSha
       entry.baseBranch = base || ((await git.currentBranch(repo.path)) ?? undefined)
+      // A worktree has only what git tracks: bring over the local files the project names, and note what has to run in it.
+      const config = configFor(thread, repo)
+      unprepared.set(entry, {
+        copied: await prepare.copyLocal(repo.path, worktree.path, config.copyFiles).catch(() => []),
+        commands: prepare.setupFor(worktree.path, config.setup)
+      })
     } else if (isGit) {
       entry.branch = (await git.currentBranch(repo.path)) ?? undefined
       entry.baseSha = await git.headSha(repo.path)
@@ -317,6 +433,7 @@ function openRepo(thread: Thread, repo: Repo, base?: string): Promise<ThreadRepo
 function repoJoined(thread: Thread, repo: ThreadRepo): void {
   if (!store.thread(thread.id)) return
   agents.note(thread.id, `Now also working in ${repo.name}${repo.isolated && repo.branch ? `, on its own branch ${repo.branch}` : ''}.`)
+  beginSetup(thread, repo)
   touch(thread)
   refreshLinksSoon(thread, 500)
 }
@@ -449,12 +566,112 @@ function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
       changed = true
     }
     if (changed) touch(thread)
+    void tidyMerged(thread, groups).catch(() => undefined)
     return groups
   })()
   linkWork.set(thread.id, work)
   const done = (): void => void linkWork.delete(thread.id)
   work.then(done, done)
   return work
+}
+
+/** When each thread's pull requests were first seen to be all merged. */
+const mergedSince = new Map<string, number>()
+const tidying = new Set<string>()
+/** How long a merged thread is left alone, so you can still finish up in it. */
+const TIDY_AFTER_MS = Number(process.env.AIDE_TIDY_AFTER_MS) || 10 * 60_000
+
+/**
+ * Clears up after a thread whose pull requests are all merged: removes its
+ * worktrees and its local branches and marks it done. Nothing is removed that
+ * exists nowhere else: a worktree with uncommitted files, or with commits
+ * that are not what was merged, keeps the whole thread as it is. The
+ * conversation stays; written to again, the thread takes fresh checkouts.
+ * Left to itself this waits a while after the merge and never touches a thread
+ * that is on screen or busy; marking the thread done yourself asks for it now.
+ */
+async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): Promise<void> {
+  const group = groups.find((g) => g.integration === 'github')
+  const prs = (group?.items ?? []).filter((item) => item.kind === 'pr')
+  const merged = prs.filter((pr) => pr.state === 'merged')
+  if (!group || group.error || !merged.length || prs.some((pr) => pr.state === 'open' || pr.state === 'draft')) {
+    mergedSince.delete(thread.id)
+    return
+  }
+  const since = mergedSince.get(thread.id) ?? Date.now()
+  mergedSince.set(thread.id, since)
+  const own = thread.repos.filter((repo) => repo.isolated)
+  if (thread.state === 'done' && !own.length) return
+  if (!resolveConfig(store.state.projects, store.state.settings, thread.projectId).tidy) return
+  if (tidying.has(thread.id) || thread.run !== 'idle' || thread.queue.length || thread.pending || isPreparing(thread.id)) return
+  if (!asked && (visible.has(thread.id) || Date.now() - Math.max(since, thread.updatedAt) < TIDY_AFTER_MS)) return
+
+  tidying.add(thread.id)
+  try {
+    const kept: string[] = []
+    for (const repo of own) {
+      if (!fs.existsSync(repo.cwd)) continue
+      const status = await git.branchStatus(repo.cwd, repo.baseSha)
+      if (status.dirty) kept.push(`${repo.name} has ${status.dirty} uncommitted ${status.dirty === 1 ? 'file' : 'files'}`)
+      else if (status.commits) {
+        const mine = merged.filter((pr) => pr.repoId === repo.repoId)
+        const head = await git.headSha(repo.cwd)
+        if (!mine.length) kept.push(`${repo.name} has commits that are in no merged pull request`)
+        else if (!mine.some((pr) => pr.headSha && pr.headSha === head)) kept.push(`${repo.name} has commits made after its pull request`)
+      }
+    }
+    if (kept.length) {
+      const why = kept.join('; ')
+      if (thread.tidyKept !== why) {
+        thread.tidyKept = why
+        agents.note(thread.id, `Its pull requests are merged, but its worktrees stay: ${why}. Nothing is removed while that is so.`)
+        touch(thread)
+      }
+      return
+    }
+
+    // Found by its branch until now; once the branch is gone the thread keeps them by their links.
+    for (const pr of prs) if (!thread.prs.includes(pr.url)) thread.prs.push(pr.url)
+    // A shell sitting in a worktree would keep Windows from removing the folder.
+    if (own.length && terminals.close(thread.id)) await new Promise((resolve) => setTimeout(resolve, 400))
+    const removed: string[] = []
+    const branches = new Set<string>()
+    for (const repo of own) {
+      const source = store.repo(repo.repoId)
+      if (fs.existsSync(repo.cwd)) {
+        if (!source) break
+        await git.removeWorktree(source.path, repo.cwd)
+        // Something still holds the folder open: the rest waits for the next look.
+        if (fs.existsSync(repo.cwd)) break
+      }
+      if (source && repo.branch && (await git.deleteBranch(source.path, repo.branch))) branches.add(repo.branch)
+      thread.repos = thread.repos.filter((r) => r !== repo)
+      removed.push(repo.name)
+    }
+    if (!thread.repos.some((repo) => repo.isolated)) {
+      if (!fs.existsSync(thread.cwd)) {
+        // It started inside a worktree that is gone now: from here on it starts in its own, empty folder.
+        const shared = thread.repos[0]?.cwd
+        thread.cwd = shared ?? git.workspaceDir(thread.workspace ?? `${git.slugify(thread.title)}-${thread.id.slice(0, 6)}`)
+        if (!shared) fs.mkdirSync(thread.cwd, { recursive: true })
+      }
+      thread.state = 'done'
+      thread.tidyKept = undefined
+      mergedSince.delete(thread.id)
+    }
+    if (removed.length) {
+      const names = [...branches]
+      agents.note(
+        thread.id,
+        `Merged: ${merged.map((pr) => pr.label).join(', ')}. Removed this thread's ${removed.length === 1 ? 'worktree' : 'worktrees'} of ${listed(removed)}` +
+          (names.length ? ` and the local branch ${names.join(', ')}` : '') +
+          '. The conversation stays; write here again and the agent takes fresh checkouts as it needs them.'
+      )
+    }
+    touch(thread)
+  } finally {
+    tidying.delete(thread.id)
+  }
 }
 
 /** Refreshes a thread's links soon, for when something just happened that may have changed them. */
@@ -624,6 +841,9 @@ const api: Api = {
       }
       if ('branchPrefix' in patch.config) config.branchPrefix = text(patch.config.branchPrefix, 40)?.replace(/[^A-Za-z0-9/_.-]/g, '').replace(/^[/.-]+/, '') || undefined
       if ('baseBranch' in patch.config) config.baseBranch = text(patch.config.baseBranch, 120)
+      if ('copyFiles' in patch.config) config.copyFiles = text(patch.config.copyFiles, 4000)
+      if ('setup' in patch.config) config.setup = text(patch.config.setup, 4000)
+      if ('tidy' in patch.config) config.tidy = flag(patch.config.tidy)
       if ('instructions' in patch.config) config.instructions = text(patch.config.instructions, 8000)
       if ('jira' in patch.config) config.jira = flag(patch.config.jira)
       if ('github' in patch.config) config.github = flag(patch.config.github)
@@ -826,8 +1046,14 @@ const api: Api = {
       thread.cwd = available[0].path
     }
     store.state.threads.push(thread)
+    for (const repo of thread.repos) beginSetup(thread, repo)
     touch(thread)
-    agents.send(id, prompt, attachments.adopt(id, input.images))
+    const images = attachments.adopt(id, input.images)
+    if (isPreparing(id)) {
+      // The first message waits until the checkouts are ready to build and test in.
+      heldForSetup.add(id)
+      agents.hold(id, prompt, images)
+    } else agents.send(id, prompt, images)
     // Its ticket, the ticket's parent and any pull request of its branch link themselves,
     // and the ticket's place in the hierarchy decides where the thread is filed.
     refreshLinksSoon(thread, 300)
@@ -894,6 +1120,9 @@ const api: Api = {
     const attached = attachments.existing(threadId, images)
     // An empty message is how you release messages that were held back when you stopped the agent.
     if (!text.trim() && !attached.length && !thread.queue.length) return
+    // While a new thread's checkouts are being set up, what you write waits with its first message. "Send now" does not wait.
+    if (heldForSetup.has(threadId) && isPreparing(threadId) && (text.trim() || attached.length)) return agents.hold(threadId, text.trim(), attached)
+    heldForSetup.delete(threadId)
     agents.send(threadId, text.trim(), attached)
   },
 
@@ -933,6 +1162,7 @@ const api: Api = {
     if (typeof patch.note === 'string') thread.note = patch.note
     // Only ever taken back from here; it is given by answering a permission question.
     if (Array.isArray(patch.allowed)) thread.allowed = (thread.allowed ?? []).filter((key) => patch.allowed!.includes(key))
+    const finished = patch.state === 'done' && thread.state !== 'done'
     if (patch.state === 'open' || patch.state === 'parked' || patch.state === 'done') thread.state = patch.state
     if (
       patch.permissionMode === 'default' ||
@@ -963,6 +1193,12 @@ const api: Api = {
       }
     }
     touch(thread)
+    // Calling it done is the moment to clear up after it, where its pull requests are merged.
+    if (finished && anyEnabled(integrationContext(thread.projectId))) {
+      void refreshLinks(thread)
+        .then((groups) => tidyMerged(thread, groups, true))
+        .catch(() => undefined)
+    }
   },
 
   async setVisible(threadIds) {
@@ -1008,6 +1244,11 @@ const api: Api = {
     const thread = requireThread(threadId)
     agents.cancelMcpLogin(threadId)
     await agents.stop(threadId)
+    // So would a setup command that is still running there.
+    heldForSetup.delete(threadId)
+    const jobs = [...(setups.get(threadId) ?? [])]
+    for (const job of jobs) job.kill()
+    if (jobs.length) await Promise.race([Promise.all(jobs.map((job) => job.done)), new Promise((resolve) => setTimeout(resolve, 4000))])
     // A shell sitting in the worktree would keep Windows from removing the folder.
     if (terminals.close(threadId)) await new Promise((resolve) => setTimeout(resolve, 400))
     if (removeWorktree) {
@@ -1390,6 +1631,8 @@ void app.whenReady().then(() => {
       const had = thread.repos.some((r) => r.repoId === repo.id)
       const entry = await openRepo(thread, repo)
       if (!had) repoJoined(thread, entry)
+      // Most setups are done before the agent would build; a long one it can ask about again.
+      await settled(thread.id, entry.repoId, 45_000)
       return entry
     },
     redirect: async (thread, file) => {

@@ -32,6 +32,18 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   branch (`aide/<task>`), under `~/.aide/worktrees/<thread>/`, so parallel agents cannot overwrite each
   other. The original checkouts are never written to: an edit aimed at one is turned away and pointed at
   the thread's own copy.
+- **A worktree that is ready to work in.** A worktree has only what git tracks. A project can list the
+  local files git ignores (`.env`, `appsettings.Development.json`) to copy from your own checkout into
+  each new worktree, and commands to run there once (`package.json => npm ci`, `*.sln => dotnet restore`;
+  the part before `=>` limits a command to repositories that have that file). The thread's first message
+  waits until they are done, the repository shows as preparing meanwhile, and a setup that fails says so
+  in the thread and to the agent.
+- **Cleared up after the merge.** Once every pull request of a thread is merged, AIDE removes the thread's
+  worktrees and local branches and marks it done: a few minutes after the merge when the thread is idle
+  and not on screen, or at once when you mark it done yourself. Nothing is removed that exists nowhere
+  else: a worktree with uncommitted files, or with commits that are not what was merged, keeps the thread
+  as it is and says why. The conversation stays, and a thread you write to again takes fresh checkouts as
+  it needs them. A project can switch this off. It needs the GitHub integration.
 - **Everything links itself.** A ticket key in your message or in the branch name links the ticket, its
   parent and the pull requests of the thread's branches, and they are kept up to date while the app is
   open. A thread on a ticket is named by it everywhere: `SHOP-482 Fix stale cache`. Links are refreshed: the thread you are looking at every minute, the others every few minutes.
@@ -70,8 +82,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   instead. When a thread does ask, *Always allow commands* (or file changes, web access, a server's tools)
   settles that kind of action for the thread, and *Allow all* settles everything. Edits aimed at an
   original checkout are still turned away in every mode.
-- **Leave it for another day.** Threads, their conversation, plan, summary and worktrees stay on disk until
-  you delete them, and so does what you typed and did not send. An agent that was running when you closed
+- **Leave it for another day.** Threads, their conversation, plan and summary stay on disk until you delete
+  them, their worktrees until you delete the thread or its pull requests are merged, and so does what you
+  typed and did not send. An agent that was running when you closed
   the app carries on with your next message. Claude Code clears its own sessions after a while; a thread
   whose session is gone starts a new one from what AIDE kept (the task, the summary, the plan and the end
   of the conversation) and says so in the thread.

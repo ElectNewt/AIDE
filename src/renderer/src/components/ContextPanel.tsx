@@ -293,6 +293,16 @@ function RepoBlock({
           <span className="chev">{folded ? '▸' : '▾'}</span>
           <span className="repo-name">{repo.name}</span>
         </button>
+        {repo.preparing && (
+          <span className="repo-prep" title={`Setting up this worktree: ${repo.preparing}`}>
+            <span className="spinner" /> preparing
+          </span>
+        )}
+        {repo.setupFailed && !repo.preparing && (
+          <span className="repo-prep failed" title={repo.setupFailed}>
+            setup failed
+          </span>
+        )}
         {folded &&
           prs.map(
             (item) =>

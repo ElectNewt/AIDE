@@ -360,10 +360,11 @@ function matchSkills(skills: Skill[], typed: string): Skill[] {
 /** Messages written while the agent was busy, waiting to be sent. */
 function Queue({ thread, busy }: { thread: Thread; busy: boolean }): React.JSX.Element | null {
   if (!thread.queue.length) return null
+  const preparing = thread.repos.some((repo) => repo.preparing)
   return (
     <div className="queue">
       <div className="queue-head">
-        {busy ? 'Queued. Sent when this turn ends' : 'Not sent, because the turn did not finish'}
+        {busy ? 'Queued. Sent when this turn ends' : preparing ? 'Sent when the worktree is ready' : 'Not sent, because the turn did not finish'}
         {!busy && (
           <button className="link" onClick={() => void attempt(api.send(thread.id, ''))}>
             Send now

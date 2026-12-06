@@ -128,7 +128,11 @@ export class Store {
       delete legacy.baseSha
     }
     // Saved when a repository and a project were the same thing: the id it has is the repository's.
-    for (const repo of thread.repos) repo.repoId ??= repo.projectId
+    for (const repo of thread.repos) {
+      repo.repoId ??= repo.projectId
+      // A setup command does not outlive the app.
+      delete repo.preparing
+    }
     thread.files = (legacy.files ?? []).map((f) =>
       typeof f === 'string' ? { repoId: thread.projectId, path: f } : { repoId: 'repoId' in f ? f.repoId : (f as LegacyFile).projectId, path: f.path }
     )

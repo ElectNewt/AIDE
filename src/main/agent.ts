@@ -157,8 +157,16 @@ export class AgentManager {
   }
 
   /** Puts a line of AIDE's own into the conversation, such as a repository joining the thread. */
-  note(threadId: string, text: string): void {
-    this.notice(threadId, text)
+  note(threadId: string, text: string, level: 'info' | 'error' = 'info'): void {
+    this.notice(threadId, text, level)
+  }
+
+  /** Keeps a message for the thread's next turn without starting one. */
+  hold(threadId: string, text: string, images: Attachment[] = []): void {
+    const thread = this.host.store.thread(threadId)
+    if (!thread) throw new Error('Thread not found')
+    if (text || images.length) thread.queue.push({ id: randomUUID(), text, ...(images.length ? { images } : {}) })
+    this.host.touch(thread)
   }
 
   /**
@@ -458,10 +466,15 @@ export class AgentManager {
           async ({ name }) => {
             try {
               const repo = await this.host.useRepo(thread, name)
+              const setup = repo.preparing
+                ? ` It is still being set up: \`${repo.preparing}\` is running there now, started for you. Reading and editing files is fine. Before you build or run tests there, call this tool again: it answers once the setup has finished.`
+                : repo.setupFailed
+                  ? ` Setting it up failed: ${repo.setupFailed}`
+                  : ''
               return text(
-                repo.isolated
+                (repo.isolated
                   ? `${repo.name} is ready at ${repo.cwd}, on this task's own branch ${repo.branch}. Make every change to ${repo.name} in that folder.`
-                  : `${repo.name} is at ${repo.cwd}. It is shared with other work, so change only what this task needs.`
+                  : `${repo.name} is at ${repo.cwd}. It is shared with other work, so change only what this task needs.`) + setup
               )
             } catch (err) {
               return text(err instanceof Error ? err.message : String(err), true)
@@ -542,6 +555,10 @@ export class AgentManager {
       parts.push(
         'This task spans several repositories. Each has its own checkout for this task; make all changes inside these folders:\n' + inUse
       )
+    }
+    const unready = thread.repos.filter((repo) => repo.setupFailed)
+    if (unready.length) {
+      parts.push(unready.map((repo) => `The setup command for this task's checkout of ${repo.name} failed, so it may lack installed packages. ${repo.setupFailed}`).join('\n\n'))
     }
     if (thread.ticket) {
       parts.push(

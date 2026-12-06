@@ -34,6 +34,12 @@ export interface ProjectConfig {
   branchPrefix?: string
   /** The branch new worktrees start from, in the repositories that have it. */
   baseBranch?: string
+  /** Files git ignores, one per line, copied from your own checkout into each new worktree. */
+  copyFiles?: string
+  /** Commands run once in each new worktree, one per line; "file => command" runs only where that file is. */
+  setup?: string
+  /** Whether a thread's worktrees and branches are removed once its pull requests are merged. On unless switched off. */
+  tidy?: boolean
   /** Standing instructions for every agent that works under this project. */
   instructions?: string
   /** Switches an integration off (or back on) for this part of the tree. */
@@ -126,6 +132,10 @@ export interface ThreadRepo {
   baseSha?: string
   /** Branch the thread started from; a pull request goes back into it. */
   baseBranch?: string
+  /** The setup command running in this worktree right now. */
+  preparing?: string
+  /** Why setting this worktree up failed, when it did. */
+  setupFailed?: string
 }
 
 /** A file a thread has changed, identified by repository and repo-relative path. */
@@ -270,6 +280,8 @@ export interface Thread {
   issue?: IssueRef
   /** Pull requests this thread opened or that you attached to it, by URL. */
   prs: string[]
+  /** Why its worktrees stayed after its pull requests merged, as last said in the conversation. */
+  tidyKept?: string
   /** Last known state of the thread's ticket and pull requests. */
   badges: LinkBadge[]
   mcp: McpServer[]
@@ -344,6 +356,8 @@ export interface LinkItem {
   facts?: LinkFact[]
   /** The repository of the thread this belongs to, for a pull request. */
   repoId?: string
+  /** The last commit of a pull request's branch. */
+  headSha?: string
   /** You attached this yourself, so you can detach it. */
   removable?: boolean
 }
@@ -676,6 +690,9 @@ export interface ResolvedConfig {
   permissionMode: PermissionMode
   branchPrefix: string
   baseBranch: string
+  copyFiles: string
+  setup: string
+  tidy: boolean
   /** Every level's standing instructions, the top one first. */
   instructions: { from: string; text: string }[]
   jira: boolean
@@ -691,6 +708,9 @@ export function resolveConfig(projects: Project[], settings: Settings, id: strin
     permissionMode: settings.defaultPermissionMode,
     branchPrefix: settings.branchPrefix,
     baseBranch: '',
+    copyFiles: '',
+    setup: '',
+    tidy: true,
     instructions: [],
     jira: true,
     github: true,
@@ -709,6 +729,9 @@ export function resolveConfig(projects: Project[], settings: Settings, id: strin
     take('permissionMode')
     take('branchPrefix')
     take('baseBranch')
+    take('copyFiles')
+    take('setup')
+    take('tidy')
     take('jira')
     take('github')
     if (config.instructions?.trim()) out.instructions.push({ from: project.name, text: config.instructions.trim() })

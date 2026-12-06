@@ -98,8 +98,48 @@ export async function createWorktree(
   const root = workspaceDir(workspace)
   fs.mkdirSync(root, { recursive: true })
   const dir = path.join(root, folder)
-  await git(project.path, ['worktree', 'add', '-b', branch, dir, baseSha])
-  return { path: dir, branch, baseSha }
+  // A name that is taken, here or on origin, belongs to earlier work: this checkout gets the next free one.
+  const taken = await takenBranches(project.path)
+  let name = branch
+  for (let n = 2; taken.has(name); n++) name = `${branch}-${n}`
+  await git(project.path, ['worktree', 'add', '-b', name, dir, baseSha])
+  return { path: dir, branch: name, baseSha }
+}
+
+/** Every branch name in use in a repository, its own and those it knows from origin. */
+async function takenBranches(dir: string): Promise<Set<string>> {
+  const out = await git(dir, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']).catch(() => '')
+  return new Set(
+    out
+      .split('\n')
+      .map((ref) => ref.trim().replace(/^refs\/(heads|remotes\/origin)\//, ''))
+      .filter(Boolean)
+  )
+}
+
+/** Deletes a branch nothing is checked out on any more. Says whether it did. */
+export async function deleteBranch(repo: string, branch: string): Promise<boolean> {
+  try {
+    await git(repo, ['branch', '-D', branch])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** What git ignores in a checkout: files one by one, a folder that is ignored as a whole as "name/". */
+export async function ignored(dir: string): Promise<string[]> {
+  const out = await git(dir, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']).catch(() => '')
+  return out.split('\0').filter(Boolean)
+}
+
+export async function isIgnored(dir: string, file: string): Promise<boolean> {
+  try {
+    await git(dir, ['check-ignore', '-q', '--', file])
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Removes a thread's workspace folder once its worktrees are gone. Leaves it if anything remains. */

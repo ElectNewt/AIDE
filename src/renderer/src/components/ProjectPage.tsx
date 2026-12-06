@@ -417,10 +417,62 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           </label>
         </div>
 
+        <div className="field-grid">
+          <label className="field">
+            <span>
+              Copy into new worktrees <span className="muted small">local files git ignores</span>
+            </span>
+            <TextSetting
+              area
+              value={config.copyFiles}
+              placeholder={above.copyFiles ? `${above.copyFiles}\n(from ${source('copyFiles')})` : '.env\nappsettings.Development.json\nsrc/Web/.env.local'}
+              onSave={(next) => set({ copyFiles: next })}
+            />
+          </label>
+          <label className="field">
+            <span>
+              Then run there <span className="muted small">once per new worktree</span>
+            </span>
+            <TextSetting
+              area
+              value={config.setup}
+              placeholder={above.setup ? `${above.setup}\n(from ${source('setup')})` : 'package.json => npm ci\n*.sln => dotnet restore'}
+              onSave={(next) => set({ setup: next })}
+            />
+          </label>
+        </div>
+        <p className="muted small pp-hint">
+          A thread's worktree has only what git tracks. The files listed here come from your own checkout of the same repository, one per line: a name
+          without a folder is found at any depth, and * stands for anything. A command written as "file =&gt; command" runs only in repositories that have
+          that file, so one list serves all of them. The thread's first message waits until the commands are done.
+        </p>
+
         {(settings.jira.enabled || settings.github.enabled) && (
           <div className="field-grid">
             {settings.jira.enabled && flag('jira', 'Jira')}
             {settings.github.enabled && flag('github', 'GitHub pull requests')}
+          </div>
+        )}
+
+        {settings.github.enabled && (
+          <div className="field-grid">
+            <label className="field">
+              <span>Once a thread's pull requests are merged</span>
+              {/* Where no project above decides, removing is simply what happens: two choices, not the same one twice. */}
+              <select
+                className="select"
+                value={config.tidy === false ? 'off' : config.tidy && above.from.tidy ? 'on' : ''}
+                onChange={(e) => set({ tidy: e.target.value === '' ? null : e.target.value === 'on' })}
+              >
+                {above.from.tidy && (
+                  <option value="">
+                    {above.tidy ? 'Remove its worktrees and branches' : 'Keep its worktrees'} (from {above.from.tidy})
+                  </option>
+                )}
+                <option value={above.from.tidy ? 'on' : ''}>Remove its worktrees and branches</option>
+                <option value="off">Keep its worktrees</option>
+              </select>
+            </label>
           </div>
         )}
 
