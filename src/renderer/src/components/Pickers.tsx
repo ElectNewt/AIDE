@@ -1,6 +1,6 @@
 import type { Effort, PermissionMode } from '../../../shared/types'
 import { useStore } from '../store'
-import { effortChoices, isFixedVersion, modelChoices, shownEffort, shownModel } from '../util'
+import { effortChoices, modelChoices, shownEffort, shownModel } from '../util'
 
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'acceptEdits', label: 'Edits allowed', hint: 'Edits files freely, asks before running commands' },
@@ -9,20 +9,9 @@ export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'bypassPermissions', label: 'Allow all', hint: 'Allows everything and never asks. Only for work you fully trust' }
 ]
 
-/**
- * The models to choose from, as Claude Code lists them for this account: first
- * the names that always run their newest version, then the fixed earlier
- * versions in a group of their own.
- */
+/** The models to choose from: the names that always run their newest version, as Claude Code lists them for this account. */
 export function ModelOptions({ current, placeholder = true }: { current: string; placeholder?: boolean }): React.JSX.Element {
   const models = useStore((s) => s.models)
-  const choices = modelChoices(models, current)
-  const earlier = choices.filter(isFixedVersion)
-  const option = (model: (typeof choices)[number]): React.JSX.Element => (
-    <option key={model.value} value={model.value} title={model.description}>
-      {model.label}
-    </option>
-  )
   return (
     <>
       {!current && placeholder && (
@@ -30,8 +19,11 @@ export function ModelOptions({ current, placeholder = true }: { current: string;
           Model
         </option>
       )}
-      {choices.filter((model) => !isFixedVersion(model)).map(option)}
-      {earlier.length > 0 && <optgroup label="Earlier versions">{earlier.map(option)}</optgroup>}
+      {modelChoices(models, current).map((model) => (
+        <option key={model.value} value={model.value} title={model.description}>
+          {model.label}
+        </option>
+      ))}
     </>
   )
 }

@@ -81,8 +81,8 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   apply; one that starts with none works from the folder its worktrees appear in.
 - **Model and effort per thread.** Pick the model and how hard it thinks when you start a thread, and change
   either at any time under the message box, also mid-conversation. The list is read from Claude Code for
-  your account, so a new model shows up without a new AIDE: first the names that always run their newest
-  version (Opus, Fable, Sonnet, Haiku), then the fixed earlier versions. A new install starts on Opus.
+  your account, so a new model shows up without a new AIDE. It holds only the names that always run their
+  newest version (Opus, Fable, Sonnet, Haiku), not the earlier versions. A new install starts on Opus.
 - **Queue your next message.** While the agent works, keep writing: messages wait in a queue and are sent
   the moment the turn ends. Stop the agent and they are held for you instead of sent.
 - **Your skills.** Type `/` in the message box to pick one of your own, the project's or your plugins'

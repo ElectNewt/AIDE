@@ -111,15 +111,17 @@ export function placeLabel(thread: Thread, projects: Project[]): string {
 }
 
 /**
- * The picker's choices: the account's models as Claude Code reports them, and
- * the thread's own if unlisted. Nothing here names a version; until Claude Code
- * has answered for the first time, the four family names stand in.
+ * The picker's choices: the names that always run their newest version, as
+ * Claude Code reports them for the account. Fixed earlier versions are left
+ * out; one a thread already runs on still shows, for that thread. Nothing here
+ * names a version; until Claude Code has answered for the first time, the four
+ * family names stand in.
  */
 export function modelChoices(models: ModelOption[], current: string): ModelOption[] {
   const known = models.length
     ? models
     : ['fable', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
-  const list = known.filter((m) => m.value && m.value !== 'default')
+  const list = known.filter((m) => m.value && m.value !== 'default' && (m.value === current || !isFixedVersion(m)))
   if (current && !list.some((m) => m.value === current)) list.push({ value: current, label: current })
   return list
 }
