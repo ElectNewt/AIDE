@@ -77,7 +77,8 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Park with a note.** Set a thread aside with a note to your future self; it stops counting toward your
   load.
 - **Review without leaving.** See each thread's diff against the commit it started from, or open the
-  worktree in your editor.
+  worktree in your editor. The code is coloured by its language, as in an
+  editor, in the changes and in the whole file.
 - **Several repositories per thread.** A task that touches more than one repository gets a worktree and the
   same branch name in each, side by side under `~/.aide/worktrees/<thread>/`. A thread that starts in a
   known repository works from inside it, so that repository's own Claude settings, skills and MCP servers

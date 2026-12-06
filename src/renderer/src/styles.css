@@ -39,6 +39,13 @@
   --term-white: #6e7781;
   --term-bright-black: #57606a;
   --term-bright-white: #8c959f;
+  --code-keyword: #cf222e;
+  --code-string: #0a3069;
+  --code-comment: #6e7781;
+  --code-number: #0550ae;
+  --code-function: #8250df;
+  --code-type: #953800;
+  --code-tag: #116329;
   --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --radius: 8px;
@@ -71,6 +78,13 @@
   --shadow-sm: none;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 24px 70px rgba(0, 0, 0, 0.55);
+  --code-keyword: #ff7b72;
+  --code-string: #a5d6ff;
+  --code-comment: #8b949e;
+  --code-number: #79c0ff;
+  --code-function: #d2a8ff;
+  --code-type: #ffa657;
+  --code-tag: #7ee787;
   --toast-bg: #2a1716;
   --toast-text: #ffd9d6;
   --select: rgba(122, 162, 255, 0.3);
@@ -842,7 +856,7 @@ textarea:focus {
 .code.result.err {
   color: var(--danger);
 }
-.code.diff span {
+.code.diff > span {
   display: block;
 }
 .code.diff .add {
@@ -3559,4 +3573,69 @@ button.ticket-row:hover {
 }
 .attention-dot.failed {
   background: var(--danger);
+}
+
+/* ---------- code coloured by language, in the file view ---------- */
+.code .hljs-keyword,
+.code .hljs-doctag,
+.code .hljs-template-tag,
+.code .hljs-template-variable,
+.code .hljs-variable.language_ {
+  color: var(--code-keyword);
+}
+.code .hljs-string,
+.code .hljs-regexp,
+.code .hljs-char.escape_ {
+  color: var(--code-string);
+}
+.code .hljs-comment,
+.code .hljs-quote {
+  color: var(--code-comment);
+  font-style: italic;
+}
+.code .hljs-number,
+.code .hljs-literal,
+.code .hljs-attr,
+.code .hljs-attribute,
+.code .hljs-variable,
+.code .hljs-operator,
+.code .hljs-meta,
+.code .hljs-selector-attr,
+.code .hljs-selector-class,
+.code .hljs-selector-id,
+.code .hljs-section {
+  color: var(--code-number);
+}
+.code .hljs-title,
+.code .hljs-title.function_,
+.code .hljs-title.class_ {
+  color: var(--code-function);
+}
+.code .hljs-type,
+.code .hljs-built_in,
+.code .hljs-symbol,
+.code .hljs-bullet {
+  color: var(--code-type);
+}
+.code .hljs-name,
+.code .hljs-selector-tag,
+.code .hljs-selector-pseudo {
+  color: var(--code-tag);
+}
+.code .hljs-section,
+.code .hljs-strong {
+  font-weight: 600;
+}
+.code .hljs-emphasis {
+  font-style: italic;
+}
+/* In the changes, the tint behind a line says added or removed; the code keeps its own colours. */
+.code.diff > span:has(> .sign) {
+  color: var(--text);
+}
+.code.diff > .add > .sign {
+  color: var(--ok);
+}
+.code.diff > .del > .sign {
+  color: var(--danger);
 }

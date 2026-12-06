@@ -1,19 +1,54 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Thread, ThreadFile } from '../../../shared/types'
+import { highlightLines, languageOf } from '../highlight'
 import { api, attempt, useStore } from '../store'
 
-function lineClass(line: string): string {
-  if (line.startsWith('@@')) return 'hunk'
-  if (line.startsWith('+')) return 'add'
-  if (line.startsWith('-')) return 'del'
-  return ''
+/** One line of the changes: what it is, and its code, coloured where the language is known. */
+interface DiffLine {
+  kind: 'hunk' | 'add' | 'del' | 'same' | 'note'
+  /** The line as git printed it, sign included. */
+  text: string
+  /** The code after the sign, as coloured HTML. */
+  html?: string
 }
 
-/** Drops git's file header so the diff starts at the first hunk. */
-function body(diff: string): string[] {
-  const lines = diff.replace(/\r\n/g, '\n').split('\n')
-  const first = lines.findIndex((line) => line.startsWith('@@'))
-  return first >= 0 ? lines.slice(first) : lines
+/**
+ * The lines of a diff, starting at the first hunk: git's file header is
+ * dropped. Each hunk is coloured as the two texts it stands for, what is
+ * there now and what was there, so a comment or string that runs over several
+ * lines keeps its colour on every one of them.
+ */
+function diffLines(diff: string, language: string | undefined): DiffLine[] {
+  const raw = diff.replace(/\r\n/g, '\n').split('\n')
+  const first = raw.findIndex((line) => line.startsWith('@@'))
+  const lines: DiffLine[] = (first >= 0 ? raw.slice(first) : raw).map((text) => ({
+    text,
+    kind: text.startsWith('@@') ? 'hunk' : text.startsWith('+') ? 'add' : text.startsWith('-') ? 'del' : text.startsWith('\\') ? 'note' : 'same'
+  }))
+  // Without a hunk this is a message from git, such as "Binary files differ", not code.
+  if (!language || first < 0) return lines
+
+  const colour = (hunk: DiffLine[]): void => {
+    // The new text gives the added and the unchanged lines their colours, the old text the removed ones.
+    for (const side of ['add', 'del'] as const) {
+      if (side === 'del' && !hunk.some((line) => line.kind === 'del')) continue
+      const own = hunk.filter((line) => line.kind === side || line.kind === 'same')
+      const html = highlightLines(own.map((line) => line.text.slice(1)).join('\n'), language)
+      if (html?.length !== own.length) continue
+      own.forEach((line, i) => {
+        if (side === 'add' || line.kind === 'del') line.html = html[i]
+      })
+    }
+  }
+  let hunk: DiffLine[] = []
+  for (const line of lines) {
+    if (line.kind === 'hunk') {
+      colour(hunk)
+      hunk = []
+    } else if (line.kind !== 'note') hunk.push(line)
+  }
+  colour(hunk)
+  return lines
 }
 
 export function DiffView({ thread, target }: { thread: Thread; target: ThreadFile }): React.JSX.Element {
@@ -22,6 +57,9 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
   const [content, setContent] = useState<string | null>(null)
   const { repoId, path: file } = target
   const repo = thread.repos.find((r) => r.repoId === repoId)
+  const language = useMemo(() => languageOf(file), [file])
+  const changes = useMemo(() => (diff === null ? null : diffLines(diff, language)), [diff, language])
+  const whole = useMemo(() => (content === null ? null : highlightLines(content.replace(/\r\n/g, '\n'), language)), [content, language])
 
   useEffect(() => {
     let live = true
@@ -68,19 +106,30 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
       </div>
       <div className="diff-body">
         {mode === 'diff' ? (
-          diff === null ? (
+          changes === null ? (
             <div className="muted pad">Loading…</div>
           ) : (
             <pre className="code diff full">
-              {body(diff).map((line, i) => (
-                <span key={i} className={lineClass(line)}>
-                  {line + '\n'}
-                </span>
-              ))}
+              {changes.map((line, i) =>
+                line.html === undefined ? (
+                  <span key={i} className={line.kind}>
+                    {line.text + '\n'}
+                  </span>
+                ) : (
+                  // The highlighter escapes the code itself; what it returns is spans and text only.
+                  <span key={i} className={line.kind}>
+                    <span className="sign">{line.text.slice(0, 1)}</span>
+                    <span dangerouslySetInnerHTML={{ __html: line.html }} />
+                    {'\n'}
+                  </span>
+                )
+              )}
             </pre>
           )
         ) : content === null ? (
           <div className="muted pad">Loading…</div>
+        ) : whole ? (
+          <pre className="code full" dangerouslySetInnerHTML={{ __html: whole.join('\n') }} />
         ) : (
           <pre className="code full">{content}</pre>
         )}
