@@ -179,6 +179,61 @@ export async function freshBase(dir: string, branch: string, fetchMs = 20_000): 
   return behind ? remote : branch
 }
 
+/** The folder of a repository's own git data, which all its worktrees share; undefined outside git. */
+export async function commonDir(dir: string): Promise<string | undefined> {
+  const found = (await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).catch(() => '')).trim()
+  if (!found) {
+    return undefined
+  }
+  try {
+    return fs.realpathSync(found)
+  } catch {
+    return found
+  }
+}
+
+export interface Checkout {
+  path: string
+  /** The repository it belongs to, as its shared git folder. */
+  commonDir: string
+  branch: string | null
+}
+
+/** The git checkouts directly inside a folder, such as the worktrees in a thread's own folder. */
+export async function checkoutsIn(dir: string): Promise<Checkout[]> {
+  let names: string[]
+  try {
+    names = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+  } catch {
+    return []
+  }
+  const out: Checkout[] = []
+  for (const name of names) {
+    const folder = path.join(dir, name)
+    if (!fs.existsSync(path.join(folder, '.git'))) {
+      continue
+    }
+    const shared = await commonDir(folder)
+    if (shared) {
+      out.push({ path: folder, commonDir: shared, branch: await currentBranch(folder) })
+    }
+  }
+  return out
+}
+
+/** Where the work of a checkout began: the main branch of origin, and the commit where the work left it. */
+export async function forkPoint(dir: string): Promise<{ baseBranch?: string; baseSha?: string }> {
+  const main = await defaultBranch(dir)
+  if (!main) {
+    return { baseSha: await headSha(dir) }
+  }
+  const sha = (await git(dir, ['merge-base', 'HEAD', `refs/remotes/origin/${main}`]).catch(() => '')).trim()
+  return { baseBranch: main, baseSha: sha || (await headSha(dir)) }
+}
+
 /** Deletes a branch nothing is checked out on any more. Says whether it did. */
 export async function deleteBranch(repo: string, branch: string): Promise<boolean> {
   try {

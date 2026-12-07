@@ -22,7 +22,7 @@ import type {
   ThreadRepo,
   ThreadSuggestion
 } from '../shared/types'
-import { asTicketKey, findIssue, findTicketKey, parsePrUrl, piecesFor, PLUGIN_SCHEME, pluginNeeds, pluginsFor, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName, workName } from '../shared/types'
+import { asTicketKey, findIssue, findTicketKey, namedIn, parsePrUrl, piecesFor, PLUGIN_SCHEME, pluginNeeds, pluginsFor, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName, workName } from '../shared/types'
 import { AgentManager } from './agent'
 import * as attachments from './attachments'
 import * as git from './git'
@@ -447,6 +447,55 @@ function repoJoined(thread: Thread, repo: ThreadRepo): void {
   beginSetup(thread, repo)
   touch(thread)
   refreshLinksSoon(thread, 500)
+}
+
+/** Each repository's shared git folder, read once: it tells which repository a checkout belongs to. */
+const commonDirs = new Map<string, Promise<string | undefined>>()
+
+/**
+ * A checkout in the thread's own folder that AIDE did not make, because the agent made it with git,
+ * is the thread's work too: it joins the thread with its branch, so its changes and its pull request
+ * show with the thread.
+ */
+async function adoptCheckouts(thread: Thread): Promise<void> {
+  if (!thread.isolated || !thread.workspace || !store.thread(thread.id)) {
+    return
+  }
+  for (const checkout of await git.checkoutsIn(git.workspaceDir(thread.workspace))) {
+    if (thread.repos.some((used) => pathKey(used.cwd) === pathKey(checkout.path))) {
+      continue
+    }
+    let repo: Repo | undefined
+    for (const candidate of reposOf(thread).filter((r) => r.isGit)) {
+      if (!commonDirs.has(candidate.path)) {
+        commonDirs.set(candidate.path, git.commonDir(candidate.path))
+      }
+      const shared = await commonDirs.get(candidate.path)
+      if (shared && pathKey(shared) === pathKey(checkout.commonDir)) {
+        repo = candidate
+        break
+      }
+    }
+    // One checkout of each repository per thread: a second one stays the agent's own business.
+    if (!repo || thread.repos.some((used) => used.repoId === repo.id)) {
+      continue
+    }
+    const start = await git.forkPoint(checkout.path)
+    const entry: ThreadRepo = {
+      repoId: repo.id,
+      projectId: repo.projectId,
+      name: repo.name,
+      cwd: checkout.path,
+      isolated: true,
+      branch: checkout.branch ?? undefined,
+      baseSha: start.baseSha,
+      baseBranch: start.baseBranch
+    }
+    thread.repos.push(entry)
+    agents.note(thread.id, `Found the checkout of ${repo.name} in this thread's folder${entry.branch ? `, on branch ${entry.branch}` : ''}. It is part of this thread now.`)
+    touch(thread)
+    refreshLinksSoon(thread, 500)
+  }
 }
 
 /** Finds one of the thread's available repositories by the name the agent or you gave it. */
@@ -1002,17 +1051,6 @@ async function watchLinks(): Promise<void> {
 }
 
 /** Whether a name appears in the text as a word of its own, e.g. "web-shop" in "fix the login in web-shop". */
-function namedIn(text: string, name: string): boolean {
-  const lower = text.toLowerCase()
-  const wanted = name.toLowerCase()
-  if (wanted.length < 3) return false
-  const isWordChar = (c: string | undefined): boolean => Boolean(c && /[a-z0-9_]/.test(c))
-  for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
-    if (!isWordChar(lower[at - 1]) && !isWordChar(lower[at + wanted.length])) return true
-  }
-  return false
-}
-
 function openPath(target: string): Promise<void> {
   const command = store.state.settings.editorCommand.trim()
   if (!command) return shell.openPath(target).then(() => undefined)
@@ -2072,7 +2110,11 @@ void app.whenReady().then(() => {
     openExternal: (url) => {
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
     },
-    turnEnded: (thread) => refreshLinksSoon(thread),
+    turnEnded: (thread) => {
+      void adoptCheckouts(thread)
+        .catch(() => undefined)
+        .finally(() => refreshLinksSoon(thread))
+    },
     reposFor: reposOf,
     placeOf: (thread) => projectChain(store.state.projects, thread.projectId).map((project) => project.name).join(' › ') || 'unknown',
     foldersFor: (thread) =>
@@ -2127,6 +2169,10 @@ void app.whenReady().then(() => {
   })
 
   terminals = new Terminals(emit, () => store.state.settings.terminalShell)
+  // Checkouts an agent made by hand before AIDE looked for them join their threads now.
+  for (const thread of store.state.threads) {
+    void adoptCheckouts(thread).catch(() => undefined)
+  }
   // So the model and effort pickers can name what "nothing chosen" really runs.
   void agents.probeDefaults().catch(() => undefined)
 

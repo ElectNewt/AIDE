@@ -50,7 +50,11 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   A ticket that comes up later in the conversation ("now work on SHOP-482") is linked by the agent itself,
   with AIDE's `link_ticket` tool: the thread's branches then take the key in their name, as long as they
   are not on origin yet. A base branch set for a project starts new checkouts from origin's newer copy of
-  it, when your local one is only behind.
+  it, when your local one is only behind. A checkout the agent makes with git in the thread's own folder
+  joins the thread, with its branch and pull request. In the panel, repositories with a pull request
+  come first, then those with changes; a checkout with neither goes last. A web address in your message
+  does not count as naming a repository ("shop.slack.com" is not the `shop` repository), a GitHub link to
+  one does.
 - **Your tools, also from the Dock.** An app started from the Dock gets only the system's PATH. AIDE reads
   the PATH of your login shell at start, so its agents find what your terminal finds (Homebrew, node, gh).
 - **"Where was I?"** After every turn AIDE writes a short summary of where the thread stands and what the

@@ -8,6 +8,7 @@ import {
   keyLabel,
   landsAfter,
   movedLayout,
+  namedIn,
   parsePrUrl,
   pieceAddress,
   piecesFor,
@@ -72,6 +73,26 @@ describe('finding a ticket key', () => {
     expect(asTicketKey('see SHOP-482')).toBe('')
     expect(asTicketKey('A-1')).toBe('')
     expect(asTicketKey('')).toBe('')
+  })
+})
+
+describe('a name in a message', () => {
+  it('is found as a word of its own', () => {
+    expect(namedIn('fix the shop cache', 'shop')).toBe(true)
+    expect(namedIn('Shop: fix the cache', 'shop')).toBe(true)
+    expect(namedIn('fix shop-web next', 'shop-web')).toBe(true)
+    expect(namedIn('go shopping', 'shop')).toBe(false)
+    expect(namedIn('an ab test', 'ab')).toBe(false)
+  })
+  it('is not found inside a web address', () => {
+    expect(namedIn('see https://shop.slack.com/archives/C1/p2 and hide it', 'shop')).toBe(false)
+    expect(namedIn('the page http://docs.acme.dev/shop/setup', 'shop')).toBe(false)
+    expect(namedIn('see https://shop.slack.com/x, then fix the shop', 'shop')).toBe(true)
+  })
+  it('is found in a GitHub link to that repository', () => {
+    expect(namedIn('look at https://github.com/acme/shop/pull/7', 'shop')).toBe(true)
+    expect(namedIn('look at https://github.com/acme/shop.git', 'shop')).toBe(true)
+    expect(namedIn('look at https://github.com/shop/billing/pull/7', 'shop')).toBe(false)
   })
 })
 

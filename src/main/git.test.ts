@@ -197,4 +197,26 @@ describe('a branch and its origin', () => {
     expect(await git.isPublished(clone, 'main')).toBe(true)
     await git.removeWorktree(clone, tree.path)
   })
+
+  it('finds the checkouts an agent made in a thread\'s folder, with their repository and starting point', async () => {
+    run(clone, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    run(clone, 'fetch', '-q', 'origin')
+    const folder = path.join(tmp, 'home', '.aide', 'worktrees', 'ws-found')
+    fs.mkdirSync(path.join(folder, 'notes'), { recursive: true })
+    const made = path.join(folder, 'acme')
+    run(clone, 'worktree', 'add', '-q', '-b', 'SHOP-9-by-hand', made, 'origin/main')
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(made, 'config', key, value)
+    }
+    const start = run(made, 'rev-parse', 'HEAD')
+    commit(made, 'd.txt', 'by hand')
+
+    const found = await git.checkoutsIn(folder)
+    expect(found.map((checkout) => ({ ...checkout, path: path.basename(checkout.path) }))).toEqual([
+      { path: 'acme', commonDir: await git.commonDir(clone), branch: 'SHOP-9-by-hand' }
+    ])
+    expect(await git.forkPoint(made)).toEqual({ baseBranch: 'main', baseSha: start })
+    expect(await git.checkoutsIn(path.join(tmp, 'nowhere'))).toEqual([])
+    await git.removeWorktree(clone, made)
+  })
 })
