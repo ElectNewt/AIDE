@@ -165,6 +165,7 @@ function Conversation({ thread }: { thread: Thread }): React.JSX.Element {
           </div>
         )}
         {thread.run === 'working' && !stream && <WorkingLine thread={thread} />}
+        <BackgroundWork thread={thread} />
         {thread.pending && <PendingCard thread={thread} request={thread.pending} />}
       </div>
     </div>
@@ -183,6 +184,28 @@ function WorkingLine({ thread }: { thread: Thread }): React.JSX.Element {
       <span className="spinner" />
       <span className="working-text">{thread.activity || 'Working…'}</span>
       {thread.turnStartedAt && <span className="working-time">{elapsed(now - thread.turnStartedAt)}</span>}
+    </div>
+  )
+}
+
+/** Work the agent left running in the background, such as a build. It goes on between turns; each has its own stop. */
+function BackgroundWork({ thread }: { thread: Thread }): React.JSX.Element | null {
+  const tasks = thread.background ?? []
+  if (!tasks.length) {
+    return null
+  }
+  return (
+    <div className="background-work">
+      {tasks.map((task) => (
+        <div className="background-task" key={task.id}>
+          <span className="spinner" />
+          <span className="working-text">{task.description}</span>
+          <span className="background-label">in the background</span>
+          <button className="link background-stop" title="Stop this" onClick={() => void attempt(api.stopTask(thread.id, task.id))}>
+            <Icon name="stop" />
+          </button>
+        </div>
+      ))}
     </div>
   )
 }

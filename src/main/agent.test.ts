@@ -1,0 +1,249 @@
+import os from 'node:os'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Item, Thread } from '../shared/types'
+import { Inbox } from './session'
+
+vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }))
+
+type Message = Record<string, unknown>
+
+/** Stands in for a Claude Code process: it reads its input and answers each message, unless told otherwise. */
+class FakeProcess {
+  readonly received: string[] = []
+  inputEnded = false
+  private out = new Inbox<Message>()
+  /** Messages that this process does not answer by itself. */
+  hold = new Set<string>()
+
+  constructor(
+    prompt: AsyncIterable<{ message: { content: unknown } }>,
+    readonly options: Record<string, unknown>
+  ) {
+    void (async () => {
+      for await (const message of prompt) {
+        const text = String(message.message.content)
+        this.received.push(text)
+        if (!this.hold.has(text)) {
+          this.answer(`Done: ${text}`)
+        }
+      }
+      this.inputEnded = true
+      this.out.close()
+    })()
+    ;(options.abortController as AbortController).signal.addEventListener('abort', () => this.out.close())
+  }
+
+  emit(message: Message): void {
+    this.out.push(message)
+  }
+
+  answer(text: string): void {
+    this.emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text }] } })
+    this.emit({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0, result: text })
+  }
+
+  background(...descriptions: string[]): void {
+    this.emit({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: descriptions.map((description, i) => ({ task_id: `task-${i}`, task_type: 'local_bash', description }))
+    })
+  }
+
+  async interrupt(): Promise<void> {
+    this.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, errors: [] })
+  }
+
+  stopped: string[] = []
+  async stopTask(id: string): Promise<void> {
+    this.stopped.push(id)
+  }
+
+  async setPermissionMode(): Promise<void> {}
+  async getContextUsage(): Promise<{ maxTokens: number; totalTokens: number }> {
+    return { maxTokens: 0, totalTokens: 0 }
+  }
+  async accountInfo(): Promise<Record<string, unknown>> {
+    return {}
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<Message> {
+    return this.out[Symbol.asyncIterator]()
+  }
+}
+
+const processes: FakeProcess[] = []
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: ({ prompt, options }: { prompt: AsyncIterable<{ message: { content: unknown } }>; options: Record<string, unknown> }) => {
+    const process = new FakeProcess(prompt, options)
+    processes.push(process)
+    return process
+  },
+  createSdkMcpServer: (config: { name: string }) => ({ type: 'sdk', name: config.name, instance: {} }),
+  tool: (name: string) => ({ name })
+}))
+
+const { AgentManager } = await import('./agent')
+
+async function until(check: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) {
+      throw new Error('Timed out')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+function setup(): { agents: InstanceType<typeof AgentManager>; thread: Thread; items: Item[] } {
+  const items: Item[] = []
+  const thread = {
+    id: 'thread-1',
+    cwd: os.tmpdir(),
+    repos: [],
+    queue: [],
+    plan: [],
+    files: [],
+    prs: [],
+    mcp: [],
+    badges: [],
+    permissionMode: 'default',
+    model: '',
+    effort: '',
+    run: 'idle',
+    state: 'open',
+    unread: false,
+    note: '',
+    goal: 'Fix the shop checkout',
+    title: 'Checkout',
+    titleEdited: false,
+    ticket: '',
+    sessionId: 'session-1',
+    costUsd: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    lastViewedAt: 0
+  } as unknown as Thread
+  const store = {
+    thread: (id: string) => (id === thread.id ? thread : undefined),
+    appendItem: (_id: string, item: Item) => items.push(item),
+    loadTranscript: () => [],
+    save: () => undefined,
+    state: { settings: { autoRecap: false }, models: [], usage: undefined }
+  }
+  const agents = new AgentManager({
+    store: store as never,
+    emit: () => undefined,
+    touch: () => undefined,
+    notify: () => undefined,
+    claudePath: () => undefined,
+    openExternal: () => undefined,
+    turnEnded: () => undefined,
+    reposFor: () => [],
+    placeOf: () => 'Shop',
+    foldersFor: () => [],
+    instructionsFor: () => undefined,
+    useRepo: async () => {
+      throw new Error('not used')
+    },
+    linkTicket: async () => '',
+    redirect: async () => undefined,
+    adoptRepo: async () => undefined
+  })
+  return { agents, thread, items }
+}
+
+const texts = (items: Item[]): string[] => items.filter((item) => item.kind === 'assistant' || item.kind === 'notice').map((item) => (item as { text: string }).text)
+
+describe('the Claude Code process of a thread', () => {
+  beforeEach(() => {
+    processes.length = 0
+  })
+
+  it('lives on between turns, as in the terminal', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'first')
+    await until(() => texts(items).includes('Done: first') && thread.run === 'idle')
+    agents.send(thread.id, 'second')
+    await until(() => texts(items).includes('Done: second') && thread.run === 'idle')
+    expect(processes).toHaveLength(1)
+    expect(processes[0].received).toEqual(['first', 'second'])
+    expect(processes[0].inputEnded).toBe(false)
+    expect(processes[0].options.resume).toBe('session-1')
+    await agents.close(thread.id)
+    expect(processes[0].inputEnded).toBe(true)
+  })
+
+  it('keeps work in the background running after the turn, and shows the turn Claude Code starts when it ends', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'build it')
+    const [process] = await (async () => {
+      await until(() => processes.length === 1)
+      return processes
+    })()
+    process.background('npm run build')
+    await until(() => thread.run === 'idle' && Boolean(thread.background?.length))
+    expect(thread.background).toEqual([{ id: 'task-0', kind: 'local_bash', description: 'npm run build' }])
+    expect(process.inputEnded).toBe(false)
+
+    // The build ends; Claude Code says so and starts a turn by itself.
+    process.background()
+    process.emit({ type: 'system', subtype: 'task_notification', task_id: 'task-0', status: 'completed', output_file: '', summary: 'Background command "npm run build" completed (exit code 0)' })
+    process.emit({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start' } })
+    await until(() => thread.run === 'working')
+    process.answer('The build passed.')
+    await until(() => thread.run === 'idle' && texts(items).includes('The build passed.'))
+    expect(thread.background).toBeUndefined()
+    expect(texts(items)).toContain('Background command "npm run build" completed (exit code 0)')
+    expect(agents.isRunning(thread.id)).toBe(false)
+    expect(processes).toHaveLength(1)
+    await agents.close(thread.id)
+  })
+
+  it('starts again for a turn that needs other options, but not while work runs in the background', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'one')
+    await until(() => texts(items).includes('Done: one') && thread.run === 'idle')
+    processes[0].background('npm test')
+    await until(() => Boolean(thread.background?.length))
+
+    // Linking a ticket changes what the agent is told; the tests in the background keep the process.
+    thread.ticket = 'SHOP-482'
+    agents.send(thread.id, 'two')
+    await until(() => texts(items).includes('Done: two') && thread.run === 'idle')
+    expect(processes).toHaveLength(1)
+
+    processes[0].background()
+    await until(() => !thread.background)
+    agents.send(thread.id, 'three')
+    await until(() => texts(items).includes('Done: three') && thread.run === 'idle')
+    expect(processes).toHaveLength(2)
+    expect(processes[0].inputEnded).toBe(true)
+    expect(processes[1].received).toEqual(['three'])
+    expect(String((processes[1].options.systemPrompt as { append?: string }).append)).toContain('SHOP-482')
+    await agents.close(thread.id)
+  })
+
+  it('ends only the turn on Stop; the process and its background work go on', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'warm up')
+    await until(() => texts(items).includes('Done: warm up') && thread.run === 'idle')
+    const [process] = processes
+    process.hold.add('long job')
+    process.background('dotnet build')
+    agents.send(thread.id, 'long job')
+    await until(() => process.received.includes('long job'))
+    await agents.stop(thread.id)
+    await until(() => thread.run === 'idle')
+    expect(texts(items)).toContain('Stopped.')
+    expect(process.inputEnded).toBe(false)
+    expect(thread.background).toHaveLength(1)
+
+    await agents.stopTask(thread.id, 'task-0')
+    expect(process.stopped).toEqual(['task-0'])
+    await agents.close(thread.id)
+    expect(process.inputEnded).toBe(true)
+    expect(thread.background).toBeUndefined()
+  })
+})

@@ -1,6 +1,14 @@
 /** What the agent is doing right now. */
 export type RunState = 'idle' | 'working' | 'blocked' | 'error'
 
+/** Work the agent started in the background (a command, an agent, a watcher). It runs on between turns. */
+export interface BackgroundTask {
+  id: string
+  /** As Claude Code names it, e.g. "local_bash" or "local_agent". */
+  kind: string
+  description: string
+}
+
 /**
  * Where the thread sits in *your* head.
  * open   – counts toward your mental load
@@ -303,6 +311,8 @@ export interface Thread {
   context?: ContextUsage
   /** When the turn that is running began. */
   turnStartedAt?: number
+  /** Work the agent left running in the background, such as a build. Live; not kept over a restart. */
+  background?: BackgroundTask[]
   costUsd: number
   createdAt: number
   updatedAt: number
@@ -862,6 +872,8 @@ export interface Api {
   detach(owner: string, id: string): Promise<void>
   unqueue(threadId: string, messageId: string): Promise<void>
   stop(threadId: string): Promise<void>
+  /** Stops one piece of work the agent left running in the background. */
+  stopTask(threadId: string, taskId: string): Promise<void>
   respond(threadId: string, requestId: string, response: RequestResponse): Promise<void>
   updateThread(threadId: string, patch: ThreadPatch): Promise<void>
   /** Tells the main process which threads are on screen: they count as seen and need no notification. */

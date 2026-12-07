@@ -33,6 +33,7 @@ import * as git from './git'
 import { hasOwnMemoryFolder, memoryFolderOf } from './memory'
 import { isInside } from './projects'
 import { repoAgents, repoMcpServers } from './repoSetup'
+import { IDLE_CLOSE_MS, Inbox, liveTasks, mustRestart, sessionKey } from './session'
 import type { Store } from './store'
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -83,9 +84,19 @@ const TERMINAL_ONLY = new Set([
 /** Tool calls whose output names the pull request they just opened. */
 const OPENS_PR = /\bgh\s+pr\s+create\b|create_pull_request|create_pr\b/i
 
+/** One turn of a thread's agent: from your message (or Claude Code's own start) to its result. */
 interface Run {
-  abort: AbortController
+  /** The process the turn runs in, once it is attached to one. */
   query?: Query
+  /** Claude Code started this turn by itself, e.g. when work in the background ended. */
+  own: boolean
+  /** The turn's message starts with what AIDE kept of a lost session. */
+  carried: boolean
+  /** Claude Code no longer has the session the turn tried to resume. */
+  lost: boolean
+  /** Resolves when the turn is over. */
+  done: Promise<void>
+  finish: () => void
   stopRequested: boolean
   resolvers: Map<string, (r: RequestResponse) => void>
   /** Serialises permission prompts so the user answers one at a time. */
@@ -98,6 +109,28 @@ interface Run {
   /** When the context window was last measured during this turn. */
   contextAt: number
 }
+
+/**
+ * The Claude Code process of a thread. It lives across turns, as in the
+ * terminal, so what the agent runs in the background (a build, the tests, an
+ * agent) goes on between turns, and Claude Code can start a turn by itself
+ * when that work ends.
+ */
+interface Session {
+  abort: AbortController
+  query: Query
+  inbox: Inbox<SDKUserMessage>
+  /** What the process was started with; see `sessionKey`. */
+  key: string
+  /** The turn in progress, if any. */
+  turn?: Run
+  idleTimer?: NodeJS.Timeout
+  /** Resolves when the process has ended. */
+  ended: Promise<void>
+  stderr: string[]
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms).unref())
 
 /** The plan-usage report, of which only this part is read. Not a stable part of the SDK yet. */
 interface UsageReport {
@@ -133,7 +166,10 @@ function toolResultText(content: unknown): string {
 }
 
 export class AgentManager {
+  /** The turn in progress, by thread. */
   private runs = new Map<string, Run>()
+  /** The live Claude Code process, by thread. */
+  private sessions = new Map<string, Session>()
   private modelsAt = 0
   /** What each thread's agent can run as "/name", as last reported by Claude Code. */
   private skills = new Map<string, Skill[]>()
@@ -242,15 +278,50 @@ export class AgentManager {
     run.stopRequested = true
     for (const resolve of run.resolvers.values()) resolve({ allow: false, message: 'Stopped by the user.' })
     run.resolvers.clear()
-    // Ask nicely first so the session is saved cleanly; force it if that hangs.
-    const force = setTimeout(() => run.abort.abort(), 4000)
-    try {
-      await run.query?.interrupt()
-    } catch {
-      run.abort.abort()
-    } finally {
-      if (!this.runs.has(threadId)) clearTimeout(force)
+    const session = this.sessions.get(threadId)
+    // Not attached to a process yet: the turn ends before it sends anything.
+    if (!session || session.turn !== run) {
+      return
     }
+    // This ends the turn only; work in the background goes on and has its own stop. If the turn
+    // does not end, end the process.
+    const force = setTimeout(() => {
+      if (session.turn === run) {
+        session.abort.abort()
+      }
+    }, 4000)
+    try {
+      await session.query.interrupt()
+    } catch {
+      session.abort.abort()
+    }
+    await Promise.race([run.done, sleep(4500)])
+    clearTimeout(force)
+  }
+
+  /** Stops one piece of work the agent left running in the background. */
+  async stopTask(threadId: string, taskId: string): Promise<void> {
+    await this.sessions.get(threadId)?.query.stopTask(taskId)
+  }
+
+  /** Ends the thread's Claude Code process, and with it the work it runs in the background. */
+  async close(threadId: string): Promise<void> {
+    const session = this.sessions.get(threadId)
+    if (!session) {
+      return
+    }
+    this.sessions.delete(threadId)
+    clearTimeout(session.idleTimer)
+    // With its input closed, Claude Code finishes up and exits; force it if it does not.
+    session.inbox.close()
+    const force = setTimeout(() => session.abort.abort(), 5000)
+    await session.ended
+    clearTimeout(force)
+  }
+
+  /** Ends every thread's process, as AIDE quits. */
+  closeAll(): Promise<void> {
+    return Promise.all([...this.sessions.keys()].map((threadId) => this.close(threadId))).then(() => undefined)
   }
 
   respond(threadId: string, requestId: string, response: RequestResponse): void {
@@ -280,11 +351,15 @@ export class AgentManager {
     return [...blocks, { type: 'text', text: text ? `${text}\n\n${where}` : where }] as SDKUserMessage['message']['content']
   }
 
-  private async runTurn(thread: Thread, text: string, images: Attachment[] = []): Promise<void> {
-    let release!: () => void
-    const turnDone = new Promise<void>((r) => (release = r))
-    const run: Run = {
-      abort: new AbortController(),
+  private newRun(own = false): Run {
+    let finish!: () => void
+    const done = new Promise<void>((resolve) => (finish = resolve))
+    return {
+      own,
+      carried: false,
+      lost: false,
+      done,
+      finish,
       stopRequested: false,
       resolvers: new Map(),
       gate: Promise.resolve(),
@@ -293,51 +368,164 @@ export class AgentManager {
       errored: false,
       contextAt: 0
     }
+  }
+
+  private async runTurn(thread: Thread, text: string, images: Attachment[] = []): Promise<void> {
+    const run = this.newRun()
     this.runs.set(thread.id, run)
-    const stderr: string[] = []
-    // Claude Code keeps a session only so long. One it no longer has cannot be resumed.
-    let lost = false
-    const sessionLost = (why?: string): boolean => Boolean(thread.sessionId) && /No conversation found with session ID/i.test(why ?? '')
     // A command has to stand alone; what was kept then goes with the next message.
     const carried = thread.carryOver && !text.startsWith('/') ? this.handover(thread) : ''
-
+    run.carried = Boolean(carried)
     try {
-      const { query } = await loadSdk()
-
-      // Streaming input keeps the control channel open for permission prompts
-      // until the turn's result arrives.
-      const content = this.content(thread, carried + text, images)
-      async function* input(): AsyncGenerator<SDKUserMessage> {
-        yield {
-          type: 'user',
-          message: { role: 'user', content },
-          parent_tool_use_id: null
-        } as SDKUserMessage
-        await turnDone
+      const session = await this.sessionFor(thread)
+      // Claude Code may have started a turn of its own meanwhile; then this message goes in after it.
+      while (session.turn && session.turn !== run && !run.stopRequested) {
+        await session.turn.done
       }
+      if (!run.stopRequested) {
+        if (session.inbox.isClosed) {
+          throw new Error('Claude Code ended before your message reached it. Send it again.')
+        }
+        if (!session.turn) {
+          this.attach(session, run)
+        }
+        session.inbox.push({
+          type: 'user',
+          message: { role: 'user', content: this.content(thread, carried + text, images) },
+          parent_tool_use_id: null
+        } as SDKUserMessage)
+        await run.done
+      }
+    } catch (err) {
+      // Claude Code could not be started.
+      const message = err instanceof Error ? err.message : String(err)
+      run.errored = true
+      thread.lastError = message
+      this.notice(thread.id, message, 'error')
+    }
+    if (this.runs.get(thread.id) === run) {
+      this.runs.delete(thread.id)
+    }
+    clearTimeout(run.streamTimer)
+    if (run.lost && !run.stopRequested) {
+      // Nothing was sent yet. Start a new session and give it what this thread kept.
+      await this.close(thread.id)
+      thread.sessionId = undefined
+      thread.carryOver = true
+      thread.context = undefined
+      this.notice(
+        thread.id,
+        'Claude Code no longer has this thread\'s earlier session; it clears sessions that were not touched for a long time. The agent starts a new one from what AIDE kept: the task, the summary, the plan and the end of the conversation.'
+      )
+      this.host.touch(thread)
+      void this.runTurn(thread, text, images)
+      return
+    }
+    await this.settle(thread, run)
+  }
 
-      const base = this.options(thread)
-      const tools = await this.repoTools(thread)
-      const options: Options = {
-        ...base,
-        ...tools,
-        mcpServers: { ...base.mcpServers, ...tools.mcpServers },
+  /** Makes the turn the one that the process's messages belong to. */
+  private attach(session: Session, run: Run): void {
+    run.query = session.query
+    session.turn = run
+    clearTimeout(session.idleTimer)
+  }
+
+  /**
+   * The turn that a message of the process belongs to. Without one, Claude Code
+   * started a turn by itself (work in the background ended): it shows as a turn
+   * of its own, and ends as yours do.
+   */
+  private turnOf(thread: Thread, session: Session): Run {
+    if (session.turn) {
+      return session.turn
+    }
+    // Your message is on its way to the process: what comes now belongs to it.
+    const waiting = this.runs.get(thread.id)
+    if (waiting && !waiting.query) {
+      this.attach(session, waiting)
+      return waiting
+    }
+    const run = this.newRun(true)
+    this.attach(session, run)
+    this.runs.set(thread.id, run)
+    thread.run = 'working'
+    thread.turnStartedAt = Date.now()
+    thread.activity = 'Thinking…'
+    thread.lastError = undefined
+    thread.updatedAt = Date.now()
+    this.host.touch(thread)
+    void run.done.then(async () => {
+      if (this.runs.get(thread.id) === run) {
+        this.runs.delete(thread.id)
+      }
+      clearTimeout(run.streamTimer)
+      await this.settle(thread, run)
+    })
+    return run
+  }
+
+  /** The options of a new process for the thread, without what a running one can change. */
+  private async sessionOptions(thread: Thread): Promise<Options> {
+    const base = this.options(thread)
+    const tools = await this.repoTools(thread)
+    return {
+      ...base,
+      ...tools,
+      mcpServers: { ...base.mcpServers, ...tools.mcpServers },
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: this.briefing(thread) }
+    }
+  }
+
+  /**
+   * The thread's live process, or a new one. A process started with what the thread no longer has
+   * (another folder, a repository more, a ticket linked) starts again, resuming the same
+   * conversation, unless work runs in its background: that would stop with it.
+   */
+  private async sessionFor(thread: Thread): Promise<Session> {
+    const options = await this.sessionOptions(thread)
+    const key = sessionKey(options)
+    const live = this.sessions.get(thread.id)
+    if (live && !live.inbox.isClosed) {
+      if (!mustRestart(live.key, key, thread.background?.length ?? 0)) {
+        return live
+      }
+      await this.close(thread.id)
+    }
+    return this.open(thread, options, key)
+  }
+
+  private async open(thread: Thread, options: Options, key: string): Promise<Session> {
+    const { query } = await loadSdk()
+    let ended!: () => void
+    const session = {
+      abort: new AbortController(),
+      inbox: new Inbox<SDKUserMessage>(),
+      key,
+      ended: new Promise<void>((resolve) => (ended = resolve)),
+      stderr: []
+    } as unknown as Session
+    session.query = query({
+      prompt: session.inbox,
+      options: {
+        ...options,
         resume: thread.sessionId,
-        abortController: run.abort,
+        abortController: session.abort,
         model: thread.model || undefined,
         effort: thread.effort || undefined,
         permissionMode: thread.permissionMode,
         // Always on, so "Allow all" can also be switched on while a turn is running. It skips nothing by itself.
         allowDangerouslySkipPermissions: true,
         includePartialMessages: true,
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: this.briefing(thread) },
-        canUseTool: this.permissionHandler(thread, run),
+        // AIDE shows each piece of background work with its own stop, so Stop ends only the turn.
+        perTaskStopAffordance: true,
+        canUseTool: this.permissionHandler(thread, session),
         // An MCP server may ask you to open a page mid-turn, typically to sign in.
         onElicitation: async (request, { signal }) => {
           if (request.mode !== 'url' || !request.url) return { action: 'decline' }
           const response = await this.ask(
             thread,
-            run,
+            this.turnOf(thread, session),
             {
               id: randomUUID(),
               kind: 'signin',
@@ -353,54 +541,102 @@ export class AgentManager {
           return { action: 'accept' }
         },
         stderr: (data) => {
-          stderr.push(data)
-          if (stderr.length > 30) stderr.shift()
+          session.stderr.push(data)
+          if (session.stderr.length > 30) session.stderr.shift()
         }
       }
+    })
+    this.sessions.set(thread.id, session)
+    void this.pump(thread, session).finally(ended)
+    return session
+  }
 
-      const q = query({ prompt: input(), options })
-      run.query = q
-      for await (const message of q) {
+  /** Reads everything the process says, for as long as it lives. */
+  private async pump(thread: Thread, session: Session): Promise<void> {
+    // Claude Code keeps a session only so long. One it no longer has cannot be resumed.
+    const resumed = Boolean(thread.sessionId)
+    const sessionLost = (why?: string): boolean => resumed && /No conversation found with session ID/i.test(why ?? '')
+    try {
+      for await (const message of session.query) {
+        if (message.type === 'system' && message.subtype === 'background_tasks_changed') {
+          this.setBackground(thread, session, liveTasks(message.tasks))
+          continue
+        }
+        if (message.type === 'system' && message.subtype === 'task_notification') {
+          // Claude Code says so when work it ran in the background ended; at a resume it only tidies up.
+          if (message.summary && !message.reason) this.notice(thread.id, message.summary)
+          continue
+        }
+        const top = (message.type === 'assistant' || message.type === 'stream_event') && !message.parent_tool_use_id
+        const run = session.turn ?? (top ? this.turnOf(thread, session) : undefined)
+        if (!run) {
+          // Between turns: what the process reports about itself, and what agents in the background change.
+          if (message.type !== 'result') this.handle(thread, { ...this.newRun(), query: session.query }, message)
+          continue
+        }
         if (message.type === 'result' && message.subtype !== 'success' && sessionLost(message.errors?.join('\n'))) {
-          lost = true
+          run.lost = true
+          session.turn = undefined
+          run.finish()
           continue
         }
         this.handle(thread, run, message)
         if (message.type === 'result') {
-          if (carried && message.subtype === 'success' && !message.is_error) thread.carryOver = undefined
+          if (run.carried && message.subtype === 'success' && !message.is_error) thread.carryOver = undefined
           // While the session is still there to ask: how full its context is now.
-          await Promise.race([this.readContext(thread, q), new Promise((r) => setTimeout(r, 2500))])
-          release()
-          // The process should exit once its input closes; do not wait forever for it.
-          setTimeout(() => run.abort.abort(), 8000).unref()
+          await Promise.race([this.readContext(thread, session.query), sleep(2500)])
+          if (session.turn === run) session.turn = undefined
+          run.finish()
+          this.closeWhenIdle(thread, session)
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      if (lost || sessionLost(message)) lost = true
-      else if (!run.stopRequested && !run.abort.signal.aborted) {
+      const run = session.turn
+      if (run && sessionLost(message)) {
+        run.lost = true
+      } else if (run && !run.stopRequested && !session.abort.signal.aborted) {
         run.errored = true
-        const detail = stderr.join('').trim().split('\n').slice(-6).join('\n')
+        const detail = session.stderr.join('').trim().split('\n').slice(-6).join('\n')
         thread.lastError = message
         this.notice(thread.id, detail ? `${message}\n${detail}` : message, 'error')
+      } else if (!run && thread.background?.length && !session.abort.signal.aborted && !session.inbox.isClosed) {
+        this.notice(thread.id, `Claude Code ended, and the work it ran in the background stopped with it: ${message}`, 'error')
       }
     } finally {
-      release()
-      clearTimeout(run.streamTimer)
-      this.runs.delete(thread.id)
-      if (lost && !run.stopRequested) {
-        // Nothing was sent yet. Start a new session and give it what this thread kept.
-        thread.sessionId = undefined
-        thread.carryOver = true
-        thread.context = undefined
-        this.notice(
-          thread.id,
-          'Claude Code no longer has this thread\'s earlier session; it clears sessions that were not touched for a long time. The agent starts a new one from what AIDE kept: the task, the summary, the plan and the end of the conversation.'
-        )
+      if (this.sessions.get(thread.id) === session) {
+        this.sessions.delete(thread.id)
+      }
+      clearTimeout(session.idleTimer)
+      session.inbox.close()
+      if (thread.background?.length) {
+        thread.background = undefined
         this.host.touch(thread)
-        void this.runTurn(thread, text, images)
-      } else await this.settle(thread, run)
+      }
+      const run = session.turn
+      session.turn = undefined
+      run?.finish()
     }
+  }
+
+  private setBackground(thread: Thread, session: Session, tasks: Thread['background'] & object): void {
+    thread.background = tasks.length ? tasks : undefined
+    this.host.touch(thread)
+    this.closeWhenIdle(thread, session)
+  }
+
+  /** A process with no turn and no work in the background closes after a while. */
+  private closeWhenIdle(thread: Thread, session: Session): void {
+    clearTimeout(session.idleTimer)
+    if (session.turn || thread.background?.length) {
+      return
+    }
+    session.idleTimer = setTimeout(() => {
+      if (this.sessions.get(thread.id) === session && !session.turn && !thread.background?.length) {
+        void this.close(thread.id)
+      }
+    }, IDLE_CLOSE_MS)
+    session.idleTimer.unref()
   }
 
   /**
@@ -691,7 +927,7 @@ export class AgentManager {
   refreshUsage(maxAgeMs = 0): Promise<void> {
     if (Date.now() - this.usageAt < maxAgeMs) return Promise.resolve()
     if (this.usageProbe) return this.usageProbe
-    const running = [...this.runs.values()].find((run) => run.query)?.query
+    const running = [...this.sessions.values()][0]?.query
     const work = (
       running
         ? this.readUsage(running)
@@ -716,7 +952,7 @@ export class AgentManager {
    * in effect. Without a running turn, asks an idle session what it would use.
    */
   private applyLive(thread: Thread, change: (q: Query) => Promise<unknown>): void {
-    const q = this.runs.get(thread.id)?.query
+    const q = this.sessions.get(thread.id)?.query
     if (!q) {
       // Shortly, so several settings changed together are read once; and after a check
       // that is already under way, because that one was started with the old choices.
@@ -774,11 +1010,11 @@ export class AgentManager {
     )
   }
 
-  /** Applies the thread's permission mode to a turn that is already running. */
+  /** Applies the thread's permission mode to its live process, also while a turn is running. */
   setPermissionMode(thread: Thread): void {
+    void this.sessions.get(thread.id)?.query.setPermissionMode(thread.permissionMode).catch(() => undefined)
     const run = this.runs.get(thread.id)
     if (!run) return
-    void run.query?.setPermissionMode(thread.permissionMode).catch(() => undefined)
     // Switching to "Allow all" also answers the permission request that is waiting right now.
     if (thread.permissionMode === 'bypassPermissions' && thread.pending?.kind === 'permission') {
       run.resolvers.get(thread.pending.id)?.({ allow: true })
@@ -909,7 +1145,7 @@ export class AgentManager {
     const pending = this.probes.get(thread.id)
     if (pending) return pending
     const work = (async (): Promise<Skill[]> => {
-      const running = this.runs.get(thread.id)?.query
+      const running = this.sessions.get(thread.id)?.query
       if (running) return this.readSession(thread, running)
       return this.withIdleSession(thread, 30_000, (q) => this.readSession(thread, q))
     })()
@@ -986,8 +1222,8 @@ export class AgentManager {
     } finally {
       this.logins.delete(thread.id)
     }
-    // A turn that is running has its own connection to the server; have it pick up the new sign-in.
-    await this.runs.get(thread.id)?.query?.reconnectMcpServer(server).catch(() => undefined)
+    // A live process has its own connection to the server; have it pick up the new sign-in.
+    await this.sessions.get(thread.id)?.query.reconnectMcpServer(server).catch(() => undefined)
     if (thread.mcp.find((s) => s.name === server)?.status === 'needs-auth') {
       throw new Error(cancel.signal.aborted ? 'Sign-in cancelled.' : `The sign-in to ${server} was not completed.`)
     }
@@ -1320,8 +1556,9 @@ export class AgentManager {
   }
 
   /** Turns a tool permission check into a "needs you" state on the thread. */
-  private permissionHandler(thread: Thread, run: Run): CanUseTool {
+  private permissionHandler(thread: Thread, session: Session): CanUseTool {
     return async (toolName, input, options): Promise<PermissionResult> => {
+        const run = this.turnOf(thread, session)
         const request: PendingRequest = {
           id: randomUUID(),
           kind: toolName === 'AskUserQuestion' ? 'question' : toolName === 'ExitPlanMode' ? 'plan' : 'permission',
@@ -1351,7 +1588,7 @@ export class AgentManager {
         if (request.kind === 'plan') {
           thread.permissionMode = 'acceptEdits'
           this.host.touch(thread)
-          void run.query?.setPermissionMode('acceptEdits').catch(() => undefined)
+          void session.query.setPermissionMode('acceptEdits').catch(() => undefined)
         }
         if (response.always && request.kind === 'permission') {
           // AIDE remembers it for the thread. The engine's own rule would cover just this one command line,
@@ -1360,7 +1597,7 @@ export class AgentManager {
           thread.allowed = [...new Set([...(thread.allowed ?? []), group])]
           if (group === 'edits' && thread.permissionMode === 'default') {
             thread.permissionMode = 'acceptEdits'
-            void run.query?.setPermissionMode('acceptEdits').catch(() => undefined)
+            void session.query.setPermissionMode('acceptEdits').catch(() => undefined)
           }
           this.host.touch(thread)
         }

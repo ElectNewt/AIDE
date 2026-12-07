@@ -109,6 +109,10 @@ function subline(thread: Thread): string {
   }
   if (thread.run === 'error') return thread.lastError || 'Stopped on an error'
   if (thread.run === 'working') return thread.activity || 'Working…'
+  if (thread.background?.length) {
+    const more = thread.background.length - 1
+    return `In the background: ${thread.background[0].description}${more ? ` and ${more} more` : ''}`
+  }
   if (thread.state === 'parked' && thread.note.trim()) return `Note: ${thread.note.trim()}`
   if (thread.unread) return thread.recap?.next || 'Finished its turn'
   return ''
