@@ -3,7 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type {
+  AgentDefinition,
   CanUseTool,
+  McpServerConfig,
   Options,
   PermissionResult,
   Query,
@@ -30,6 +32,7 @@ import * as attachments from './attachments'
 import * as git from './git'
 import { hasOwnMemoryFolder, memoryFolderOf } from './memory'
 import { isInside } from './projects'
+import { repoAgents, repoMcpServers } from './repoSetup'
 import type { Store } from './store'
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -313,9 +316,12 @@ export class AgentManager {
         await turnDone
       }
 
+      const base = this.options(thread)
+      const tools = await this.repoTools(thread)
       const options: Options = {
-        ...this.options(thread),
-        ...(await this.repoTools(thread)),
+        ...base,
+        ...tools,
+        mcpServers: { ...base.mcpServers, ...tools.mcpServers },
         resume: thread.sessionId,
         abortController: run.abort,
         model: thread.model || undefined,
@@ -812,22 +818,57 @@ export class AgentManager {
       // Load the same settings Claude Code itself would here, including your MCP servers and skills.
       settingSources: ['user', 'project', 'local'],
       ...this.memorySettings(thread),
+      ...this.repoSetup(thread),
       pathToClaudeCodeExecutable: this.host.claudePath()
     }
   }
 
   /**
+   * The first repository of the thread's projects, for a thread that starts in its own empty folder
+   * and uses no repository yet. Until it takes one, it works with the setup of this one.
+   */
+  private mainRepo(thread: Thread): Repo | undefined {
+    return thread.isolated && !thread.repos.length ? this.host.reposFor(thread)[0] : undefined
+  }
+
+  /**
    * Claude Code keeps its auto-memory per folder, and a thread's checkout is a folder of its own. So a
    * thread reads and adds to the memory of its first repository's original checkout: what earlier
-   * sessions there learned applies here too.
+   * sessions there learned applies here too. Before it uses a repository, that is the main one.
    */
   private memorySettings(thread: Thread): Pick<Options, 'settings'> {
     const first = thread.repos.find((repo) => repo.isolated)
-    const original = first && this.host.reposFor(thread).find((repo) => repo.id === first.repoId)?.path
+    const original = first ? this.host.reposFor(thread).find((repo) => repo.id === first.repoId)?.path : this.mainRepo(thread)?.path
     if (!original || hasOwnMemoryFolder()) {
       return {}
     }
     return { settings: { autoMemoryDirectory: memoryFolderOf(original) } }
+  }
+
+  /**
+   * Claude Code loads a repository's own agents and MCP servers only when the session starts inside
+   * it. Give the thread those of the repositories it uses (or of the main one) that it starts outside.
+   */
+  private repoSetup(thread: Thread): Pick<Options, 'agents' | 'mcpServers'> {
+    const known = this.host.reposFor(thread)
+    const main = this.mainRepo(thread)
+    const repos = main
+      ? [{ folder: main.path, original: main.path }]
+      : thread.repos.map((repo) => ({ folder: repo.cwd, original: known.find((r) => r.id === repo.repoId)?.path ?? repo.cwd }))
+    const agents: Record<string, AgentDefinition> = {}
+    const mcpServers: Record<string, McpServerConfig> = {}
+    for (const { folder, original } of repos) {
+      if (isInside(thread.cwd, folder)) {
+        continue
+      }
+      // The first repository wins a name that two of them use.
+      Object.assign(agents, { ...repoAgents(folder), ...agents })
+      Object.assign(mcpServers, { ...repoMcpServers(folder, original), ...mcpServers })
+    }
+    return {
+      ...(Object.keys(agents).length ? { agents } : {}),
+      ...(Object.keys(mcpServers).length ? { mcpServers } : {})
+    }
   }
 
   private setSkills(threadId: string, commands: { name: string; description: string; argumentHint: string; builtin?: boolean }[]): Skill[] {
