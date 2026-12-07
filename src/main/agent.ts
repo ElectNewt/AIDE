@@ -1031,7 +1031,7 @@ export class AgentManager {
       // changes show up too, so there keep only what this thread's tools touched.
       if (!repo.isolated || !repo.baseSha) continue
       try {
-        const changed = await git.changes(repo.cwd, repo.baseSha)
+        const changed = await git.changes(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch))
         thread.files = [
           ...thread.files.filter((file) => file.repoId !== repo.repoId),
           ...changed.map((change) => ({ repoId: repo.repoId, path: change.path }))

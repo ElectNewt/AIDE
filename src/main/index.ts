@@ -948,7 +948,7 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
     const kept: string[] = []
     for (const repo of own) {
       if (!fs.existsSync(repo.cwd)) continue
-      const status = await git.branchStatus(repo.cwd, repo.baseSha)
+      const status = await git.branchStatus(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch))
       if (status.dirty) kept.push(`${repo.name} has ${status.dirty} uncommitted ${status.dirty === 1 ? 'file' : 'files'}`)
       else if (status.commits) {
         const mine = merged.filter((pr) => pr.repoId === repo.repoId)
@@ -1644,7 +1644,7 @@ const api: Api = {
         all.push(...mine.map((file) => ({ ...tag, path: file, status: 'modified' as const })))
         continue
       }
-      const changed = await git.changes(repo.cwd, repo.baseSha)
+      const changed = await git.changes(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch))
       // In a shared folder, show only what this thread itself touched.
       const visible = repo.isolated ? changed : changed.filter((change) => mine.includes(change.path))
       all.push(...visible.map((change) => ({ ...tag, ...change })))
@@ -1655,7 +1655,7 @@ const api: Api = {
   async getDiff(threadId, repoId, file) {
     const repo = requireRepo(requireThread(threadId), repoId)
     resolveInRepo(repo, file)
-    return git.diff(repo.cwd, repo.baseSha, file)
+    return git.diff(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch), file)
   },
 
   async readFile(threadId, repoId, file) {
@@ -1736,7 +1736,7 @@ const api: Api = {
         continue
       }
       const [status, target] = await Promise.all([
-        git.branchStatus(repo.cwd, repo.baseSha),
+        git.branchStatus(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch)),
         github.target(repo, store.repo(repo.repoId)?.path)
       ])
       out.push({ ...base, ...status, github: target ? { slug: target.slug, base: target.base } : undefined })
@@ -1755,13 +1755,13 @@ const api: Api = {
       results.push(result)
       // One repository failing must not stop the others; say what happened instead.
       try {
-        const before = await git.branchStatus(repo.cwd, repo.baseSha)
+        const before = await git.branchStatus(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch))
         if (before.dirty) {
           if (!message) throw new Error('Write a commit message.')
           result.committed = await git.commitAll(repo.cwd, message)
         }
         if (!input.push) continue
-        const status = await git.branchStatus(repo.cwd, repo.baseSha)
+        const status = await git.branchStatus(repo.cwd, await git.workBase(repo.cwd, repo.baseSha, repo.baseBranch))
         if (!status.commits) {
           result.note = 'Nothing to push.'
           continue

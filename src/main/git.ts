@@ -253,6 +253,35 @@ export async function forkPoint(dir: string): Promise<{ baseBranch?: string; bas
   return { baseBranch: main, baseSha: sha || (await headSha(dir)) }
 }
 
+/**
+ * The commit the branch's own work starts from now. The saved start is right until the branch takes in
+ * newer commits of the branch it came from, by a rebase or a merge. Then the start is the newest commit
+ * the two have in common, the same one its pull request compares with.
+ */
+export async function workBase(cwd: string, baseSha: string | undefined, baseBranch: string | undefined): Promise<string | undefined> {
+  if (!baseSha || !baseBranch) {
+    return baseSha
+  }
+  const isAncestor = (older: string, newer: string): Promise<boolean> =>
+    git(cwd, ['merge-base', '--is-ancestor', older, newer]).then(
+      () => true,
+      () => false
+    )
+  // A saved start the branch no longer contains (its history was rewritten) gives way to any common commit.
+  let best = (await isAncestor(baseSha, 'HEAD')) ? baseSha : undefined
+  for (const ref of [`refs/remotes/origin/${baseBranch}`, `refs/heads/${baseBranch}`]) {
+    const common = (await git(cwd, ['merge-base', 'HEAD', ref]).catch(() => '')).trim()
+    if (!common || common === best) {
+      continue
+    }
+    // Only move forward: an older common commit (a branch not fetched for a while) would show others' work.
+    if (!best || (await isAncestor(best, common))) {
+      best = common
+    }
+  }
+  return best ?? baseSha
+}
+
 /** Deletes a branch nothing is checked out on any more. Says whether it did. */
 export async function deleteBranch(repo: string, branch: string): Promise<boolean> {
   try {

@@ -219,6 +219,39 @@ describe('a branch and its origin', () => {
     expect(await git.checkoutsIn(path.join(tmp, 'nowhere'))).toEqual([])
     await git.removeWorktree(clone, made)
   })
+
+  it('shows only the branch\'s own work after it takes in newer commits of the branch it came from', async () => {
+    run(clone, 'fetch', '-q', 'origin')
+    const tree = await git.createWorktree({ name: 'acme', path: clone }, 'ws-rebase', 'acme', 'aide/SHOP-482-rebase', 'origin/main')
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(tree.path, 'config', key, value)
+    }
+    commit(tree.path, 'mine.txt', 'my work')
+    expect(await git.workBase(tree.path, tree.baseSha, 'main')).toBe(tree.baseSha)
+
+    // Others land work on main; the branch is rebased on it.
+    const other = path.join(tmp, 'acme-other')
+    run(other, 'pull', '-q', '--ff-only', 'origin', 'main')
+    commit(other, 'theirs-1.txt', 'their work')
+    commit(other, 'theirs-2.txt', 'more of their work')
+    run(other, 'push', '-q', 'origin', 'main')
+    run(tree.path, 'fetch', '-q', 'origin')
+    run(tree.path, 'rebase', '-q', 'origin/main')
+
+    const names = async (base: string | undefined): Promise<string[]> => (await git.changes(tree.path, base)).map((change) => change.path)
+    // The start saved when the checkout was made now brings in the others' files too.
+    expect(await names(tree.baseSha)).toEqual(['mine.txt', 'theirs-1.txt', 'theirs-2.txt'])
+    const base = await git.workBase(tree.path, tree.baseSha, 'main')
+    expect(base).toBe(run(tree.path, 'rev-parse', 'origin/main'))
+    expect(await names(base)).toEqual(['mine.txt'])
+    expect((await git.branchStatus(tree.path, base)).commits).toBe(1)
+
+    // The local main is behind origin's: its older common commit does not move the start back.
+    expect(await git.workBase(tree.path, base, 'main')).toBe(base)
+    // Without a branch to compare with, the saved start stays.
+    expect(await git.workBase(tree.path, tree.baseSha, undefined)).toBe(tree.baseSha)
+    await git.removeWorktree(clone, tree.path)
+  })
 })
 
 describe('where new work starts', () => {
