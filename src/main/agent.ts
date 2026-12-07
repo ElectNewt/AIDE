@@ -28,6 +28,7 @@ import { findPrUrls, permissionGroup } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as attachments from './attachments'
 import * as git from './git'
+import { hasOwnMemoryFolder, memoryFolderOf } from './memory'
 import { isInside } from './projects'
 import type { Store } from './store'
 
@@ -57,6 +58,8 @@ export interface Host {
   instructionsFor(thread: Thread): string | undefined
   /** Gives the thread the repository of that name, with a checkout of its own where the thread uses them. */
   useRepo(thread: Thread, name: string): Promise<ThreadRepo>
+  /** Links a ticket to the thread and names its branches after it while nobody else has them. Says what it did. */
+  linkTicket(thread: Thread, key: string, title?: string): Promise<string>
   /** For a file in a project's original checkout: where this thread changes it instead, in its own checkout. */
   redirect(thread: Thread, file: string): Promise<{ repo: ThreadRepo; file: string } | undefined>
   /** A file was changed in a repository the thread did not use yet: the repository joins the thread. */
@@ -442,12 +445,12 @@ export class AgentManager {
   }
 
   /**
-   * For a thread whose projects hold more repositories than it uses: a tool
-   * to take one into use, and a guard that keeps changes out of the original
-   * checkouts, which belong to you and to other threads.
+   * AIDE's own tools for the agent. Every thread gets one to link the ticket it works on. A thread
+   * whose projects hold more repositories than it uses also gets a tool to take one into use, and a
+   * guard that keeps changes out of the original checkouts, which belong to you and to other threads.
    */
   private async repoTools(thread: Thread): Promise<Partial<Options>> {
-    if (!this.unopened(thread).length) return {}
+    const withRepos = this.unopened(thread).length > 0
     const { createSdkMcpServer, tool } = await loadSdk()
     // The same copy of zod the SDK itself loads; a second copy would not be recognised.
     const { z } = await import('zod')
@@ -455,48 +458,70 @@ export class AgentManager {
       content: [{ type: 'text', text: value }],
       isError: isError || undefined
     })
+    const linkTool = tool(
+      'link_ticket',
+      'Links a Jira or other ticket to this thread, when the developer asks you to work on a ticket that the thread does not show yet. AIDE then shows the ticket with the thread, and the thread\'s branches take the ticket\'s key in their name while they are not on origin yet. Do not create or rename branches for this by hand.',
+      {
+        key: z.string().describe('The ticket key, e.g. "SHOP-482".'),
+        title: z.string().optional().describe('The ticket\'s title, when you know it. The branch name uses its words.')
+      },
+      async ({ key, title }) => {
+        try {
+          return text(await this.host.linkTicket(thread, key, title))
+        } catch (err) {
+          return text(err instanceof Error ? err.message : String(err), true)
+        }
+      }
+    )
+    const repoTools = [
+      tool(
+        'use_repository',
+        'Takes a repository of this project into use for this task and returns the folder to work in. Call it before changing anything in a repository this thread does not use yet. Safe to call again.',
+        { name: z.string().describe('The repository name as listed, e.g. "api" or "backend/api".') },
+        async ({ name }) => {
+          try {
+            const repo = await this.host.useRepo(thread, name)
+            const setup = repo.preparing
+              ? ` It is still being set up: \`${repo.preparing}\` is running there now, started for you. Reading and editing files is fine. Before you build or run tests there, call this tool again: it answers once the setup has finished.`
+              : repo.setupFailed
+                ? ` Setting it up failed: ${repo.setupFailed}`
+                : ''
+            return text(
+              (repo.isolated
+                ? `${repo.name} is ready at ${repo.cwd}, on this task's own branch ${repo.branch}. Make every change to ${repo.name} in that folder.`
+                : `${repo.name} is at ${repo.cwd}. It is shared with other work, so change only what this task needs.`) + setup
+            )
+          } catch (err) {
+            return text(err instanceof Error ? err.message : String(err), true)
+          }
+        }
+      ),
+      tool('list_repositories', 'Lists every repository of this thread\'s projects and whether this thread uses it yet.', {}, async () =>
+        text(
+          this.host
+            .reposFor(thread)
+            .map((repo) => {
+              const used = thread.repos.find((r) => r.repoId === repo.id)
+              return used ? `${repo.name}: in use, work in ${used.cwd}` : `${repo.name}: not in use yet, original at ${repo.path}`
+            })
+            .join('\n') || 'No repositories.'
+        )
+      )
+    ]
     const server = createSdkMcpServer({
       name: AIDE_SERVER,
       alwaysLoad: true,
-      tools: [
-        tool(
-          'use_repository',
-          'Takes a repository of this project into use for this task and returns the folder to work in. Call it before changing anything in a repository this thread does not use yet. Safe to call again.',
-          { name: z.string().describe('The repository name as listed, e.g. "api" or "backend/api".') },
-          async ({ name }) => {
-            try {
-              const repo = await this.host.useRepo(thread, name)
-              const setup = repo.preparing
-                ? ` It is still being set up: \`${repo.preparing}\` is running there now, started for you. Reading and editing files is fine. Before you build or run tests there, call this tool again: it answers once the setup has finished.`
-                : repo.setupFailed
-                  ? ` Setting it up failed: ${repo.setupFailed}`
-                  : ''
-              return text(
-                (repo.isolated
-                  ? `${repo.name} is ready at ${repo.cwd}, on this task's own branch ${repo.branch}. Make every change to ${repo.name} in that folder.`
-                  : `${repo.name} is at ${repo.cwd}. It is shared with other work, so change only what this task needs.`) + setup
-              )
-            } catch (err) {
-              return text(err instanceof Error ? err.message : String(err), true)
-            }
-          }
-        ),
-        tool('list_repositories', 'Lists every repository of this thread\'s projects and whether this thread uses it yet.', {}, async () =>
-          text(
-            this.host
-              .reposFor(thread)
-              .map((repo) => {
-                const used = thread.repos.find((r) => r.repoId === repo.id)
-                return used ? `${repo.name}: in use, work in ${used.cwd}` : `${repo.name}: not in use yet, original at ${repo.path}`
-              })
-              .join('\n') || 'No repositories.'
-          )
-        )
-      ]
+      tools: withRepos ? [linkTool, ...repoTools] : [linkTool]
     })
-    return {
+    const tools: Partial<Options> = {
       mcpServers: { [AIDE_SERVER]: server },
-      allowedTools: [`mcp__${AIDE_SERVER}__use_repository`, `mcp__${AIDE_SERVER}__list_repositories`],
+      allowedTools: [`mcp__${AIDE_SERVER}__link_ticket`, ...(withRepos ? [`mcp__${AIDE_SERVER}__use_repository`, `mcp__${AIDE_SERVER}__list_repositories`] : [])]
+    }
+    if (!withRepos) {
+      return tools
+    }
+    return {
+      ...tools,
       hooks: {
         PreToolUse: [
           {
@@ -564,6 +589,11 @@ export class AgentManager {
       parts.push(
         `This work belongs to ticket ${thread.ticket}${thread.ticketTitle ? ` ("${thread.ticketTitle}")` : ''}. ` +
           'Reference that key in commit messages and pull request titles.'
+      )
+    } else {
+      parts.push(
+        `This thread has no ticket yet. When the developer asks you to work on one, call mcp__${AIDE_SERVER}__link_ticket with its key: ` +
+          'AIDE then shows the ticket and names the thread\'s branches after it. Do not create or switch branches for that yourself.'
       )
     }
     if (thread.issue) {
@@ -776,12 +806,28 @@ export class AgentManager {
       cwd: thread.cwd,
       // Everything of the thread outside the folder it starts in.
       additionalDirectories: extra.filter((folder) => !extra.some((other) => other !== folder && isInside(folder, other))),
-      // Have Claude Code read the CLAUDE.md of those extra repositories too.
-      env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' },
+      // Have Claude Code read the CLAUDE.md of those extra repositories too. AIDE_THREAD lets your
+      // hooks and scripts tell that they run in an AIDE thread, and which one.
+      env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1', AIDE_THREAD: thread.id },
       // Load the same settings Claude Code itself would here, including your MCP servers and skills.
       settingSources: ['user', 'project', 'local'],
+      ...this.memorySettings(thread),
       pathToClaudeCodeExecutable: this.host.claudePath()
     }
+  }
+
+  /**
+   * Claude Code keeps its auto-memory per folder, and a thread's checkout is a folder of its own. So a
+   * thread reads and adds to the memory of its first repository's original checkout: what earlier
+   * sessions there learned applies here too.
+   */
+  private memorySettings(thread: Thread): Pick<Options, 'settings'> {
+    const first = thread.repos.find((repo) => repo.isolated)
+    const original = first && this.host.reposFor(thread).find((repo) => repo.id === first.repoId)?.path
+    if (!original || hasOwnMemoryFolder()) {
+      return {}
+    }
+    return { settings: { autoMemoryDirectory: memoryFolderOf(original) } }
   }
 
   private setSkills(threadId: string, commands: { name: string; description: string; argumentHint: string; builtin?: boolean }[]): Skill[] {

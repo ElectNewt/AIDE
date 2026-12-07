@@ -1087,3 +1087,15 @@ const TICKET_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b/
 export function findTicketKey(text: string): string {
   return TICKET_KEY.exec(text)?.[1] ?? ''
 }
+
+/** The key itself, in capitals, when the text is one ticket key and nothing else ("shop-482" → "SHOP-482"); else "". */
+export function asTicketKey(text: string): string {
+  const key = text.trim().toUpperCase()
+  return new RegExp(`^${TICKET_KEY.source}$`).test(key) ? key : ''
+}
+
+/** The name a thread's workspace and branch share: the ticket first, then words of the title, then a piece of the id. */
+export function workName(slug: string, id: string, ticket?: string, issueNumber?: number): string {
+  const lead = ticket ? `${ticket}-` : issueNumber ? `${issueNumber}-` : ''
+  return `${lead}${slug}-${id.slice(0, 6)}`
+}

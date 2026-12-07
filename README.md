@@ -47,6 +47,12 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Everything links itself.** A ticket key in your message or in the branch name links the ticket, its
   parent and the pull requests of the thread's branches, and they are kept up to date while the app is
   open. A thread on a ticket is named by it everywhere: `SHOP-482 Fix stale cache`. Links are refreshed: the thread you are looking at every minute, the others every few minutes.
+  A ticket that comes up later in the conversation ("now work on SHOP-482") is linked by the agent itself,
+  with AIDE's `link_ticket` tool: the thread's branches then take the key in their name, as long as they
+  are not on origin yet. A base branch set for a project starts new checkouts from origin's newer copy of
+  it, when your local one is only behind.
+- **Your tools, also from the Dock.** An app started from the Dock gets only the system's PATH. AIDE reads
+  the PATH of your login shell at start, so its agents find what your terminal finds (Homebrew, node, gh).
 - **"Where was I?"** After every turn AIDE writes a short summary of where the thread stands and what the
   next move is. Come back after a while and it greets you with that instead of a wall of chat.
 - **A tree of your work, or sorted by who has to act.** The sidebar shows the projects as a tree with their

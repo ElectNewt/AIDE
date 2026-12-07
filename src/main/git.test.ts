@@ -133,3 +133,68 @@ describe('a thread’s own checkout', () => {
     expect(fs.existsSync(tree.path)).toBe(false)
   })
 })
+
+describe('a branch and its origin', () => {
+  // A repository with an origin of its own in the temporary folder, apart from the one above.
+  let origin: string
+  let clone: string
+  const commit = (dir: string, file: string, message: string): void => {
+    write(dir, file, `${message}\n`)
+    run(dir, 'add', '-A')
+    run(dir, 'commit', '-q', '-m', message)
+  }
+
+  beforeAll(() => {
+    origin = path.join(tmp, 'acme.git')
+    run(tmp, 'init', '-q', '--bare', '-b', 'main', origin)
+    clone = path.join(tmp, 'acme')
+    run(tmp, 'clone', '-q', origin, clone)
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(clone, 'config', key, value)
+    }
+    commit(clone, 'a.txt', 'first')
+    run(clone, 'push', '-q', '-u', 'origin', 'main')
+  })
+
+  it('starts new work from origin when the local branch is only behind it', async () => {
+    // Someone else pushes a commit; the local main does not have it yet.
+    const other = path.join(tmp, 'acme-other')
+    run(tmp, 'clone', '-q', origin, other)
+    for (const [key, value] of [['user.name', 'Other'], ['user.email', 'other@example.com'], ['commit.gpgsign', 'false']]) {
+      run(other, 'config', key, value)
+    }
+    commit(other, 'b.txt', 'second')
+    run(other, 'push', '-q', 'origin', 'main')
+
+    expect(await git.freshBase(clone, 'main')).toBe('origin/main')
+    expect(run(clone, 'rev-parse', 'origin/main')).toBe(run(other, 'rev-parse', 'HEAD'))
+  })
+
+  it('keeps the local branch when it has commits origin does not have', async () => {
+    run(clone, 'merge', '-q', '--ff-only', 'origin/main')
+    commit(clone, 'c.txt', 'mine')
+    expect(await git.freshBase(clone, 'main')).toBe('main')
+  })
+
+  it('uses the branch as it is when origin does not have it', async () => {
+    run(clone, 'branch', 'only-here')
+    expect(await git.freshBase(clone, 'only-here')).toBe('only-here')
+    expect(await git.hasBranch(clone, 'only-here')).toBe(true)
+    expect(await git.hasBranch(clone, 'nowhere')).toBe(false)
+  })
+
+  it('renames a branch nobody else has, in a worktree too, and tells a published one apart', async () => {
+    const tree = await git.createWorktree({ name: 'acme', path: clone }, 'ws-rename', 'acme', 'aide/fix-cache-1a2b3c')
+    expect(await git.isPublished(tree.path, tree.branch)).toBe(false)
+
+    const next = await git.freeBranchName(clone, 'aide/SHOP-482-fix-cache-1a2b3c')
+    expect(next).toBe('aide/SHOP-482-fix-cache-1a2b3c')
+    await git.renameBranch(tree.path, tree.branch, next)
+    expect(await git.currentBranch(tree.path)).toBe(next)
+    // The name is taken now, so the next one asked for gets a number.
+    expect(await git.freeBranchName(clone, next)).toBe(`${next}-2`)
+
+    expect(await git.isPublished(clone, 'main')).toBe(true)
+    await git.removeWorktree(clone, tree.path)
+  })
+})

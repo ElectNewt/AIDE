@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PlacedPiece, Plugin, PluginKind, PluginPiece, PluginPlace, Project, Settings, Thread } from './types'
 import {
+  asTicketKey,
   findIssue,
   findPrUrls,
   findTicketKey,
@@ -18,7 +19,8 @@ import {
   resolveConfig,
   shortenIssueLinks,
   threadName,
-  ticketOf
+  ticketOf,
+  workName
 } from './types'
 
 /* Only what each function reads is filled in; the rest of these shapes does not matter here. */
@@ -60,6 +62,26 @@ describe('finding a ticket key', () => {
     expect(findTicketKey('shop-482 in small letters')).toBe('')
     expect(findTicketKey('A-1 has too short a project')).toBe('')
     expect(findTicketKey('no key here')).toBe('')
+  })
+  it('takes a key given on its own, in any case', () => {
+    expect(asTicketKey(' shop-482 ')).toBe('SHOP-482')
+    expect(asTicketKey('AB2-7')).toBe('AB2-7')
+  })
+  it('takes nothing that is more or less than one key', () => {
+    expect(asTicketKey('SHOP-482 and more')).toBe('')
+    expect(asTicketKey('see SHOP-482')).toBe('')
+    expect(asTicketKey('A-1')).toBe('')
+    expect(asTicketKey('')).toBe('')
+  })
+})
+
+describe('the name of a thread\'s work', () => {
+  it('starts with the ticket, then the title, then a piece of the id', () => {
+    expect(workName('fix-stale-cache', '1a2b3c4d-0000', 'SHOP-482')).toBe('SHOP-482-fix-stale-cache-1a2b3c')
+  })
+  it('starts with the issue number when there is no ticket', () => {
+    expect(workName('fix-stale-cache', '1a2b3c4d-0000', undefined, 17)).toBe('17-fix-stale-cache-1a2b3c')
+    expect(workName('fix-stale-cache', '1a2b3c4d-0000', '')).toBe('fix-stale-cache-1a2b3c')
   })
 })
 
