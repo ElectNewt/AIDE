@@ -220,3 +220,68 @@ describe('a branch and its origin', () => {
     await git.removeWorktree(clone, made)
   })
 })
+
+describe('where new work starts', () => {
+  // Origin's main branch is "develop" here, as in some real repositories; others use "main" or "master".
+  let origin: string
+  let clone: string
+  const setUp = (dir: string, name: string): void => {
+    for (const [key, value] of [['user.name', name], ['user.email', `${name.toLowerCase()}@example.com`], ['commit.gpgsign', 'false']]) {
+      run(dir, 'config', key, value)
+    }
+  }
+  const commit = (dir: string, file: string, message: string): void => {
+    write(dir, file, `${message}\n`)
+    run(dir, 'add', '-A')
+    run(dir, 'commit', '-q', '-m', message)
+  }
+
+  beforeAll(() => {
+    const seed = path.join(tmp, 'shop-seed')
+    fs.mkdirSync(seed)
+    run(seed, 'init', '-q', '-b', 'develop')
+    setUp(seed, 'Test')
+    commit(seed, 'a.txt', 'first')
+    run(seed, 'branch', 'main')
+    origin = path.join(tmp, 'shop-start.git')
+    run(tmp, 'clone', '-q', '--bare', seed, origin)
+    clone = path.join(tmp, 'shop-start')
+    run(tmp, 'clone', '-q', origin, clone)
+    setUp(clone, 'Test')
+    // The person's own checkout is on a feature branch, not on the main one.
+    run(clone, 'checkout', '-q', '-b', 'SHOP-482-feature')
+    commit(clone, 'b.txt', 'feature work')
+  })
+
+  it('starts from origin’s main branch when nothing else is named', async () => {
+    expect(await git.defaultBranch(clone)).toBe('develop')
+    expect(await git.startBranch(clone)).toBe('develop')
+  })
+
+  it('takes the chosen branch first, then the project’s where the repository has it', async () => {
+    expect(await git.startBranch(clone, 'SHOP-482-feature', 'main')).toBe('SHOP-482-feature')
+    expect(await git.startBranch(clone, undefined, 'main')).toBe('main')
+    expect(await git.startBranch(clone, undefined, 'release')).toBe('develop')
+  })
+
+  it('starts from the newest commit of origin’s main branch', async () => {
+    const other = path.join(tmp, 'shop-start-other')
+    run(tmp, 'clone', '-q', origin, other)
+    setUp(other, 'Other')
+    commit(other, 'c.txt', 'pushed by someone else')
+    run(other, 'push', '-q', 'origin', 'develop')
+
+    const base = await git.freshBase(clone, (await git.startBranch(clone))!)
+    expect(base).toBe('origin/develop')
+    const tree = await git.createWorktree({ name: 'shop', path: clone }, 'ws-start', 'shop', 'aide/SHOP-482-start', base)
+    expect(tree.baseSha).toBe(run(other, 'rev-parse', 'HEAD'))
+    await git.removeWorktree(clone, tree.path)
+  })
+
+  it('uses the checkout as it is when origin names no main branch', async () => {
+    const bare = path.join(tmp, 'shop-no-origin')
+    fs.mkdirSync(bare)
+    run(bare, 'init', '-q', '-b', 'trunk')
+    expect(await git.startBranch(bare)).toBeUndefined()
+  })
+})

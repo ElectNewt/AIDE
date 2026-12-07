@@ -117,7 +117,8 @@ export function NewThread(): React.JSX.Element {
     void api.listBranches(primary.id).then((result) => {
       if (!live) return
       setBranches(result.branches)
-      setBase(config.baseBranch && result.branches.includes(config.baseBranch) ? config.baseBranch : (result.current ?? result.branches[0] ?? ''))
+      // The project's branch where this repository has it, else origin's main branch, else the one checked out.
+      setBase(config.baseBranch && result.branches.includes(config.baseBranch) ? config.baseBranch : (result.main ?? result.current ?? result.branches[0] ?? ''))
     })
     return () => {
       live = false

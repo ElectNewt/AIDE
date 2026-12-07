@@ -407,11 +407,8 @@ function openRepo(thread: Thread, repo: Repo, base?: string): Promise<ThreadRepo
       const taken = new Set(thread.repos.map((r) => path.basename(r.cwd)))
       let folder = git.slugify(repo.name)
       while (taken.has(folder)) folder += '-2'
-      // A project can name the branch its work starts from; it applies where the repository has it.
-      const usual = base ? '' : resolveConfig(store.state.projects, store.state.settings, thread.projectId).baseBranch
-      if (usual && (await git.hasBranch(repo.path, usual))) {
-        base = usual
-      }
+      // The chosen branch, else the one the project names where this repository has it, else origin's main branch.
+      base = await git.startBranch(repo.path, base, configFor(thread, repo).baseBranch)
       // A named branch starts from origin's newer copy when the local one is only behind it.
       const start = base ? await git.freshBase(repo.path, base) : undefined
       const worktree = await git.createWorktree(repo, thread.workspace, folder, thread.branchName, start)
@@ -1278,9 +1275,13 @@ const api: Api = {
 
   async listBranches(repoId) {
     const repo = store.repo(repoId)
-    if (!repo?.isGit) return { branches: [], current: null }
-    const [branches, current] = await Promise.all([git.listBranches(repo.path), git.currentBranch(repo.path)])
-    return { branches, current }
+    if (!repo?.isGit) return { branches: [], current: null, main: null }
+    const [branches, current, main] = await Promise.all([git.listBranches(repo.path), git.currentBranch(repo.path), git.defaultBranch(repo.path)])
+    // Origin's main branch is offered even when there is no local copy of it.
+    if (main && !branches.includes(main)) {
+      branches.unshift(main)
+    }
+    return { branches, current, main: main ?? null }
   },
 
   async addRepo(threadId, repoId) {
