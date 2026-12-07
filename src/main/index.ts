@@ -22,7 +22,7 @@ import type {
   ThreadRepo,
   ThreadSuggestion
 } from '../shared/types'
-import { findIssue, findTicketKey, parsePrUrl, piecesFor, PLUGIN_SCHEME, pluginNeeds, pluginsFor, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName } from '../shared/types'
+import { asTicketKey, findIssue, findTicketKey, namedIn, parsePrUrl, piecesFor, PLUGIN_SCHEME, pluginNeeds, pluginsFor, projectChain, projectSubtree, resolveConfig, shortenIssueLinks, threadName, workName } from '../shared/types'
 import { AgentManager } from './agent'
 import * as attachments from './attachments'
 import * as git from './git'
@@ -34,6 +34,7 @@ import { PLUGIN_STYLE } from './pluginStyle'
 import * as updates from './updates'
 import * as prepare from './prepare'
 import { isInside, pathKey, syncRepos } from './projects'
+import { adoptShellPath } from './shellPath'
 import { Store } from './store'
 import { Terminals } from './terminal'
 
@@ -408,8 +409,12 @@ function openRepo(thread: Thread, repo: Repo, base?: string): Promise<ThreadRepo
       while (taken.has(folder)) folder += '-2'
       // A project can name the branch its work starts from; it applies where the repository has it.
       const usual = base ? '' : resolveConfig(store.state.projects, store.state.settings, thread.projectId).baseBranch
-      if (usual && (await git.listBranches(repo.path)).includes(usual)) base = usual
-      const worktree = await git.createWorktree(repo, thread.workspace, folder, thread.branchName, base)
+      if (usual && (await git.hasBranch(repo.path, usual))) {
+        base = usual
+      }
+      // A named branch starts from origin's newer copy when the local one is only behind it.
+      const start = base ? await git.freshBase(repo.path, base) : undefined
+      const worktree = await git.createWorktree(repo, thread.workspace, folder, thread.branchName, start)
       entry.cwd = worktree.path
       entry.isolated = true
       entry.branch = worktree.branch
@@ -442,6 +447,55 @@ function repoJoined(thread: Thread, repo: ThreadRepo): void {
   beginSetup(thread, repo)
   touch(thread)
   refreshLinksSoon(thread, 500)
+}
+
+/** Each repository's shared git folder, read once: it tells which repository a checkout belongs to. */
+const commonDirs = new Map<string, Promise<string | undefined>>()
+
+/**
+ * A checkout in the thread's own folder that AIDE did not make, because the agent made it with git,
+ * is the thread's work too: it joins the thread with its branch, so its changes and its pull request
+ * show with the thread.
+ */
+async function adoptCheckouts(thread: Thread): Promise<void> {
+  if (!thread.isolated || !thread.workspace || !store.thread(thread.id)) {
+    return
+  }
+  for (const checkout of await git.checkoutsIn(git.workspaceDir(thread.workspace))) {
+    if (thread.repos.some((used) => pathKey(used.cwd) === pathKey(checkout.path))) {
+      continue
+    }
+    let repo: Repo | undefined
+    for (const candidate of reposOf(thread).filter((r) => r.isGit)) {
+      if (!commonDirs.has(candidate.path)) {
+        commonDirs.set(candidate.path, git.commonDir(candidate.path))
+      }
+      const shared = await commonDirs.get(candidate.path)
+      if (shared && pathKey(shared) === pathKey(checkout.commonDir)) {
+        repo = candidate
+        break
+      }
+    }
+    // One checkout of each repository per thread: a second one stays the agent's own business.
+    if (!repo || thread.repos.some((used) => used.repoId === repo.id)) {
+      continue
+    }
+    const start = await git.forkPoint(checkout.path)
+    const entry: ThreadRepo = {
+      repoId: repo.id,
+      projectId: repo.projectId,
+      name: repo.name,
+      cwd: checkout.path,
+      isolated: true,
+      branch: checkout.branch ?? undefined,
+      baseSha: start.baseSha,
+      baseBranch: start.baseBranch
+    }
+    thread.repos.push(entry)
+    agents.note(thread.id, `Found the checkout of ${repo.name} in this thread's folder${entry.branch ? `, on branch ${entry.branch}` : ''}. It is part of this thread now.`)
+    touch(thread)
+    refreshLinksSoon(thread, 500)
+  }
 }
 
 /** Finds one of the thread's available repositories by the name the agent or you gave it. */
@@ -717,6 +771,76 @@ async function ticketFromBranch(thread: Thread): Promise<void> {
   }
 }
 
+/** Gives a thread its ticket. The thread then sits where that ticket belongs, unless you placed it yourself. */
+function setTicket(thread: Thread, ticket: string, title?: string): void {
+  if (ticket === thread.ticket) {
+    if (title) {
+      thread.ticketTitle = title
+    }
+    return
+  }
+  thread.ticket = ticket
+  thread.ticketTitle = title
+  thread.placedByHand = false
+  refreshLinksSoon(thread, 100)
+  void placeByTicket(thread).catch(() => undefined)
+}
+
+/**
+ * Links a ticket to a thread that is already under way, typically when its agent starts work on one
+ * named later in the conversation. The thread's branches take the ticket's name while they are still
+ * only yours; a branch already on origin keeps its name, as a pull request may be open from it.
+ */
+async function linkTicket(thread: Thread, given: string, givenTitle?: string): Promise<string> {
+  const key = asTicketKey(given)
+  if (!key) {
+    throw new Error(`"${given}" is not a ticket key such as SHOP-482.`)
+  }
+  const ctx = integrationContext(thread.projectId)
+  let title = givenTitle?.trim().slice(0, 200) || ''
+  if (hasTickets(ctx)) {
+    try {
+      title = (await lookupTicket(key, ctx)).title || title
+    } catch {
+      // The ticket system is unreachable or does not know the key: link it as given.
+    }
+  }
+  setTicket(thread, key, title || undefined)
+  const lines = [`This thread is now linked to ${key}${title ? ` ("${title}")` : ''}. AIDE shows it with the thread and gives it to later turns.`]
+  if (!thread.isolated) {
+    lines.push('The thread works in the original checkouts, so no branch was renamed.')
+  } else {
+    const config = resolveConfig(store.state.projects, store.state.settings, thread.projectId)
+    const wanted = `${config.branchPrefix.trim()}${workName(git.slugify(stripTicket(title || thread.title, key)), thread.id, key)}`
+    for (const repo of thread.repos) {
+      if (!repo.isolated || !repo.branch) {
+        continue
+      }
+      if (repo.branch.toUpperCase().includes(key)) {
+        lines.push(`${repo.name}: the branch ${repo.branch} already carries the key.`)
+        continue
+      }
+      if (await git.isPublished(repo.cwd, repo.branch)) {
+        lines.push(`${repo.name}: the branch ${repo.branch} is on origin already, so it keeps its name.`)
+        continue
+      }
+      const next = await git.freeBranchName(store.repo(repo.repoId)?.path ?? repo.cwd, wanted)
+      try {
+        await git.renameBranch(repo.cwd, repo.branch, next)
+        lines.push(`${repo.name}: the branch ${repo.branch} is now ${next}.`)
+        repo.branch = next
+      } catch (err) {
+        lines.push(`${repo.name}: the branch ${repo.branch} could not be renamed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    thread.branchName = wanted
+    lines.push(`A repository that joins this thread from now on gets the branch ${wanted}.`)
+  }
+  touch(thread)
+  refreshLinksSoon(thread, 500)
+  return lines.join('\n')
+}
+
 /** When each thread's issue was last read from GitHub. */
 const issueReadAt = new Map<string, number>()
 
@@ -927,17 +1051,6 @@ async function watchLinks(): Promise<void> {
 }
 
 /** Whether a name appears in the text as a word of its own, e.g. "web-shop" in "fix the login in web-shop". */
-function namedIn(text: string, name: string): boolean {
-  const lower = text.toLowerCase()
-  const wanted = name.toLowerCase()
-  if (wanted.length < 3) return false
-  const isWordChar = (c: string | undefined): boolean => Boolean(c && /[a-z0-9_]/.test(c))
-  for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
-    if (!isWordChar(lower[at - 1]) && !isWordChar(lower[at + wanted.length])) return true
-  }
-  return false
-}
-
 function openPath(target: string): Promise<void> {
   const command = store.state.settings.editorCommand.trim()
   if (!command) return shell.openPath(target).then(() => undefined)
@@ -1213,7 +1326,7 @@ const api: Api = {
     // The ticket key is shown beside the title and leads the branch name; do not repeat it in either.
     const title = issue?.title && !ticket ? issueTitle(issue.title) : titleFrom(stripTicket(shortenIssueLinks(prompt), ticket))
     // One name for the thread's workspace folder and its branch in every repository.
-    const name = `${ticket ? ticket + '-' : issue ? issue.number + '-' : ''}${git.slugify(title)}-${id.slice(0, 6)}`
+    const name = workName(git.slugify(title), id, ticket, issue?.number)
     const isolated = input.isolated && available.some((repo) => repo.isGit)
 
     const now = Date.now()
@@ -1421,14 +1534,7 @@ const api: Api = {
       agents.setEffort(thread)
     }
     if (typeof patch.ticket === 'string') {
-      const ticket = patch.ticket.trim().toUpperCase().slice(0, 40)
-      if (ticket !== thread.ticket) {
-        thread.ticket = ticket
-        thread.ticketTitle = undefined
-        thread.placedByHand = false
-        refreshLinksSoon(thread, 100)
-        void placeByTicket(thread).catch(() => undefined)
-      }
+      setTicket(thread, patch.ticket.trim().toUpperCase().slice(0, 40))
     }
     touch(thread)
     // Calling it done is the moment to clear up after it, where its pull requests are merged.
@@ -1966,6 +2072,9 @@ if (process.env.AIDE_USER_DATA) app.setPath('userData', path.resolve(process.env
 // A plugin's own pages behave like pages of a site: relative links, fetch and storage work in them.
 protocol.registerSchemesAsPrivileged([{ scheme: PLUGIN_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 
+// Started from the Dock, AIDE has only the system's PATH: agents need the one your shell sets up.
+void adoptShellPath()
+
 void app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
   ownDevShortcut()
@@ -2001,7 +2110,11 @@ void app.whenReady().then(() => {
     openExternal: (url) => {
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
     },
-    turnEnded: (thread) => refreshLinksSoon(thread),
+    turnEnded: (thread) => {
+      void adoptCheckouts(thread)
+        .catch(() => undefined)
+        .finally(() => refreshLinksSoon(thread))
+    },
     reposFor: reposOf,
     placeOf: (thread) => projectChain(store.state.projects, thread.projectId).map((project) => project.name).join(' › ') || 'unknown',
     foldersFor: (thread) =>
@@ -2013,6 +2126,7 @@ void app.whenReady().then(() => {
       if (!levels.length) return undefined
       return 'Standing instructions for this work, set by the person you work for:\n\n' + levels.map((level) => `[${level.from}]\n${level.text}`).join('\n\n')
     },
+    linkTicket: (thread, key, title) => linkTicket(thread, key, title),
     useRepo: async (thread, name) => {
       let repo = repoNamed(thread, name)
       if (!repo) {
@@ -2055,6 +2169,10 @@ void app.whenReady().then(() => {
   })
 
   terminals = new Terminals(emit, () => store.state.settings.terminalShell)
+  // Checkouts an agent made by hand before AIDE looked for them join their threads now.
+  for (const thread of store.state.threads) {
+    void adoptCheckouts(thread).catch(() => undefined)
+  }
   // So the model and effort pickers can name what "nothing chosen" really runs.
   void agents.probeDefaults().catch(() => undefined)
 

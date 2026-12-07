@@ -1087,3 +1087,43 @@ const TICKET_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d{1,6})\b/
 export function findTicketKey(text: string): string {
   return TICKET_KEY.exec(text)?.[1] ?? ''
 }
+
+/**
+ * Text with each web address taken out, as a link names a site and not a repository
+ * ("shop.slack.com/archives/…" is not the "shop" repository). A GitHub link keeps the name of the
+ * repository it points to ("github.com/acme/shop/pull/7" names "shop").
+ */
+export function withoutLinks(text: string): string {
+  return text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()"']+/gi, (url) => {
+    const github = /^https?:\/\/(?:www\.)?github\.com\/[^/\s]+\/([^/\s#?]+)/i.exec(url)
+    return github ? ` ${github[1].replace(/\.git$/i, '')} ` : ' '
+  })
+}
+
+/** Whether the text names something as a word of its own: "fix the shop cache" names "shop", "shopping" does not. */
+export function namedIn(text: string, name: string): boolean {
+  const lower = withoutLinks(text).toLowerCase()
+  const wanted = name.toLowerCase()
+  if (wanted.length < 3) {
+    return false
+  }
+  const isWordChar = (c: string | undefined): boolean => Boolean(c && /[a-z0-9_]/.test(c))
+  for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
+    if (!isWordChar(lower[at - 1]) && !isWordChar(lower[at + wanted.length])) {
+      return true
+    }
+  }
+  return false
+}
+
+/** The key itself, in capitals, when the text is one ticket key and nothing else ("shop-482" → "SHOP-482"); else "". */
+export function asTicketKey(text: string): string {
+  const key = text.trim().toUpperCase()
+  return new RegExp(`^${TICKET_KEY.source}$`).test(key) ? key : ''
+}
+
+/** The name a thread's workspace and branch share: the ticket first, then words of the title, then a piece of the id. */
+export function workName(slug: string, id: string, ticket?: string, issueNumber?: number): string {
+  const lead = ticket ? `${ticket}-` : issueNumber ? `${issueNumber}-` : ''
+  return `${lead}${slug}-${id.slice(0, 6)}`
+}

@@ -99,9 +99,7 @@ export async function createWorktree(
   fs.mkdirSync(root, { recursive: true })
   const dir = path.join(root, folder)
   // A name that is taken, here or on origin, belongs to earlier work: this checkout gets the next free one.
-  const taken = await takenBranches(project.path)
-  let name = branch
-  for (let n = 2; taken.has(name); n++) name = `${branch}-${n}`
+  const name = await freeBranchName(project.path, branch)
   await git(project.path, ['worktree', 'add', '-b', name, dir, baseSha])
   return { path: dir, branch: name, baseSha }
 }
@@ -115,6 +113,125 @@ async function takenBranches(dir: string): Promise<Set<string>> {
       .map((ref) => ref.trim().replace(/^refs\/(heads|remotes\/origin)\//, ''))
       .filter(Boolean)
   )
+}
+
+/** The name itself when it is free in the repository, else the next free one: "name-2", "name-3". */
+export async function freeBranchName(dir: string, wanted: string): Promise<string> {
+  const taken = await takenBranches(dir)
+  let name = wanted
+  for (let n = 2; taken.has(name); n++) {
+    name = `${wanted}-${n}`
+  }
+  return name
+}
+
+/** Whether a branch is already on origin, or set to follow a branch there: then its name is no longer only yours. */
+export async function isPublished(cwd: string, branch: string): Promise<boolean> {
+  const upstream = await git(cwd, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`]).catch(() => '')
+  if (upstream.trim()) {
+    return true
+  }
+  const remote = await git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`]).catch(() => '')
+  return Boolean(remote.trim())
+}
+
+/** Gives a branch a new name. It works on the branch a worktree has checked out, too. */
+export async function renameBranch(cwd: string, from: string, to: string): Promise<void> {
+  await git(cwd, ['branch', '-m', from, to])
+}
+
+/** Whether the repository has the branch, locally or as origin's copy. */
+export async function hasBranch(dir: string, branch: string): Promise<boolean> {
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+    if ((await git(dir, ['rev-parse', '--verify', '--quiet', ref]).catch(() => '')).trim()) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Where new work on top of a branch should start. Origin's copy, after a short fetch, when it is
+ * ahead of the local one: a local "develop" is often weeks old. The local branch when it has commits
+ * that origin does not have, so nothing of yours is left out. Without origin, the branch as it is.
+ */
+export async function freshBase(dir: string, branch: string, fetchMs = 20_000): Promise<string> {
+  const remote = `origin/${branch}`
+  await new Promise<void>((resolve) => {
+    execFile(
+      'git',
+      ['fetch', '--quiet', 'origin', `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+      { cwd: dir, windowsHide: true, timeout: fetchMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      () => resolve()
+    )
+  })
+  const hasRemote = (await git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}`]).catch(() => '')).trim()
+  if (!hasRemote) {
+    return branch
+  }
+  const hasLocal = (await git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).catch(() => '')).trim()
+  if (!hasLocal) {
+    return remote
+  }
+  const behind = await git(dir, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/remotes/${remote}`])
+    .then(() => true)
+    .catch(() => false)
+  return behind ? remote : branch
+}
+
+/** The folder of a repository's own git data, which all its worktrees share; undefined outside git. */
+export async function commonDir(dir: string): Promise<string | undefined> {
+  const found = (await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']).catch(() => '')).trim()
+  if (!found) {
+    return undefined
+  }
+  try {
+    return fs.realpathSync(found)
+  } catch {
+    return found
+  }
+}
+
+export interface Checkout {
+  path: string
+  /** The repository it belongs to, as its shared git folder. */
+  commonDir: string
+  branch: string | null
+}
+
+/** The git checkouts directly inside a folder, such as the worktrees in a thread's own folder. */
+export async function checkoutsIn(dir: string): Promise<Checkout[]> {
+  let names: string[]
+  try {
+    names = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+  } catch {
+    return []
+  }
+  const out: Checkout[] = []
+  for (const name of names) {
+    const folder = path.join(dir, name)
+    if (!fs.existsSync(path.join(folder, '.git'))) {
+      continue
+    }
+    const shared = await commonDir(folder)
+    if (shared) {
+      out.push({ path: folder, commonDir: shared, branch: await currentBranch(folder) })
+    }
+  }
+  return out
+}
+
+/** Where the work of a checkout began: the main branch of origin, and the commit where the work left it. */
+export async function forkPoint(dir: string): Promise<{ baseBranch?: string; baseSha?: string }> {
+  const main = await defaultBranch(dir)
+  if (!main) {
+    return { baseSha: await headSha(dir) }
+  }
+  const sha = (await git(dir, ['merge-base', 'HEAD', `refs/remotes/origin/${main}`]).catch(() => '')).trim()
+  return { baseBranch: main, baseSha: sha || (await headSha(dir)) }
 }
 
 /** Deletes a branch nothing is checked out on any more. Says whether it did. */

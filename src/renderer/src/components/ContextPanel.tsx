@@ -469,6 +469,16 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
   const reach = new Set([...projectChain(projects, thread.projectId).map((p) => p.id), ...thread.projectIds, ...thread.repos.map((repo) => repo.projectId)])
   const rest = repos.filter((repo) => reach.has(repo.projectId) && !thread.repos.some((used) => used.repoId === repo.id))
 
+  // What the thread produced comes first: a pull request, then changes. A checkout with neither goes last.
+  const changedIn = (repo: ThreadRepo): boolean => Boolean(changes?.some((change) => change.repoId === repo.repoId))
+  const rank = (repo: ThreadRepo): number => (mine(repo).length ? 0 : changedIn(repo) ? 1 : 2)
+  const ordered = thread.repos.map((repo, index) => ({ repo, index })).sort((a, b) => rank(a.repo) - rank(b.repo) || a.index - b.index)
+  const active = ordered.filter(({ repo }) => rank(repo) < 2).map(({ repo }) => repo)
+  const idle = ordered.filter(({ repo }) => rank(repo) === 2).map(({ repo }) => repo)
+  const block = (repo: ThreadRepo): React.JSX.Element => (
+    <RepoBlock key={repo.repoId} thread={thread} repo={repo} changes={changes ? changes.filter((c) => c.repoId === repo.repoId) : null} prs={mine(repo)} />
+  )
+
   // Folded, the heading still says how much this thread changed.
   const mineOnly = (changes ?? []).filter((change) => thread.repos.some((repo) => repo.repoId === change.repoId))
   const added = mineOnly.reduce((sum, change) => sum + (change.added ?? 0), 0)
@@ -522,15 +532,7 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
           )}
         </div>
       )}
-      {thread.repos.map((repo) => (
-        <RepoBlock
-          key={repo.repoId}
-          thread={thread}
-          repo={repo}
-          changes={changes ? changes.filter((c) => c.repoId === repo.repoId) : null}
-          prs={mine(repo)}
-        />
-      ))}
+      {active.map(block)}
       {!thread.repos.length && <p className="muted small repo-none">No repository yet. One joins as soon as the work reaches it.</p>}
       {elsewhere.length > 0 && (
         <div className="repo-block">
@@ -546,6 +548,7 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
           ))}
         </div>
       )}
+      {idle.map(block)}
       {pulls?.error && <p className="link-error">{pulls.error}</p>}
       <div className="panel-actions">
         {thread.repos.some((repo) => repo.isolated) && (
