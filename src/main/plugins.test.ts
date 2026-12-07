@@ -109,6 +109,15 @@ describe('reading a manifest', () => {
     expect(found.checks).toEqual([{ title: 'git', command: 'git --version', fix: 'Install git.' }])
     expect(found.commands).toEqual({ search: 'node search.mjs' })
   })
+
+  it('reads a page whose address is given per project, with its style sheet', () => {
+    const found = plugin(
+      { project: { pages: [{ title: 'Dashboard', ask: 'The address of a dashboard', css: 'only-the-board.css' }] } },
+      { 'only-the-board.css': 'nav { display: none }' }
+    )
+    expect(found.error).toBeUndefined()
+    expect(found.pieces[0]).toMatchObject({ ask: 'The address of a dashboard', css: 'nav { display: none }', url: undefined, page: undefined })
+  })
 })
 
 describe('a manifest with a mistake', () => {
@@ -121,6 +130,8 @@ describe('a manifest with a mistake', () => {
     ['an address that is not http', { thread: { pages: [{ title: 'File', url: 'file:///etc/passwd' }] } }, /starts with http/],
     ['a section with nothing to show', { thread: { sidebar: [{ title: 'Bare' }] } }, /A section needs/],
     ['a command on a full page', { thread: { pages: [{ title: 'Cmd', command: 'x' }] } }, /A page needs/],
+    ['a style sheet that is not there', { project: { pages: [{ title: 'Dash', ask: 'An address', css: 'gone.css' }] } }, /css is not in the plugin's folder: gone\.css/],
+    ['a style sheet on a section', { project: { sections: [{ title: 'Rows', command: 'x', css: 'a.css' }] } }, /Only a page that shows a web address/],
     ['an entry without a title', { thread: { pages: [{ url: 'https://example.com' }] } }, /needs a title/],
     ['a spot that does not exist', { thread: { sidebar: [{ title: 'Where', command: 'x', position: 'middle' }] } }, /"position" is one of/],
     ['a page position that is not a number', { thread: { pages: [{ title: 'Nan', url: 'https://example.com', position: 'first' }] } }, /is a number/],

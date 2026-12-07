@@ -84,6 +84,7 @@ function readPlugin(dir: string): Omit<Plugin, 'id' | 'enabled'> {
       }
       const page = text(entry?.page, 300).replace(/\\/g, '/').replace(/^\.?\/+/, '')
       const url = kind === 'page' ? text(entry?.url, 2000) : ''
+      const ask = kind === 'page' ? text(entry?.ask, 200) : ''
       const command = kind === 'section' ? text(entry?.command, 1000) : ''
       if (page) {
         const file = fileIn(plugin, page.split(/[?#]/)[0])
@@ -91,8 +92,11 @@ function readPlugin(dir: string): Omit<Plugin, 'id' | 'enabled'> {
           problems.push(`Its page is not in the plugin's folder: ${page} (${what}).`)
           continue
         }
-      } else if (kind === 'page' && !/^https?:\/\//i.test(url)) {
-        problems.push(`A page needs a "page" (a file in the plugin's folder) or a "url" that starts with http:// or https:// (${what}).`)
+      } else if (kind === 'page' && url && !/^https?:\/\//i.test(url)) {
+        problems.push(`A page's "url" starts with http:// or https:// (${what}).`)
+        continue
+      } else if (kind === 'page' && !url && !ask) {
+        problems.push(`A page needs a "page" (a file in the plugin's folder), a "url" that starts with http:// or https://, or an "ask" for an address given per project (${what}).`)
         continue
       } else if (kind === 'section' && !command) {
         problems.push(`A section needs a "page" (a file in the plugin's folder) or a "command" that prints its rows (${what}).`)
@@ -108,6 +112,19 @@ function readPlugin(dir: string): Omit<Plugin, 'id' | 'enabled'> {
         } else if (spots.includes(String(entry.position))) spot = String(entry.position)
         else problems.push(`Its "position" is one of ${spots.join(', ')} (${what}).`)
       }
+      // A web page's style sheet, read now: Look again reads it afresh.
+      let css: string | undefined
+      if (entry?.css !== undefined) {
+        const name = text(entry.css, 300)
+        const file = name ? fileIn(plugin, name) : undefined
+        if (page || kind !== 'page') {
+          problems.push(`Only a page that shows a web address ("url" or "ask") takes a "css" (${what}).`)
+        } else if (!file || !fs.existsSync(file)) {
+          problems.push(`Its css is not in the plugin's folder: ${name} (${what}).`)
+        } else {
+          css = fs.readFileSync(file, 'utf8').slice(0, 200_000)
+        }
+      }
       const every = Number(entry?.every)
       const height = Number(entry?.height)
       plugin.pieces.push({
@@ -117,6 +134,8 @@ function readPlugin(dir: string): Omit<Plugin, 'id' | 'enabled'> {
         title,
         page: page || undefined,
         url: page ? undefined : url || undefined,
+        ask: page ? undefined : ask || undefined,
+        css,
         command: page ? undefined : command || undefined,
         every: Number.isFinite(every) && every > 0 ? Math.max(30, Math.round(every)) : 300,
         height: Number.isFinite(height) && height > 0 ? Math.min(1200, Math.max(60, Math.round(height))) : 240,

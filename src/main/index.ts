@@ -1179,6 +1179,20 @@ const api: Api = {
         config.pluginsOff = Array.isArray(off) ? off.filter((id): id is string => typeof id === 'string').slice(0, 100) : undefined
         linkCache.clear()
       }
+      // Only the addresses named change: an http(s) address is kept, anything else forgets that one.
+      if ('pageAddresses' in patch.config) {
+        const given = patch.config.pageAddresses
+        const kept: Record<string, string> = given === null ? {} : { ...config.pageAddresses }
+        for (const [key, value] of Object.entries(given ?? {})) {
+          const address = text(value, 2000)
+          if (address && /^https?:\/\//i.test(address)) {
+            kept[key] = address
+          } else {
+            delete kept[key]
+          }
+        }
+        config.pageAddresses = Object.keys(kept).length ? kept : undefined
+      }
       if ('instructions' in patch.config) config.instructions = text(patch.config.instructions, 8000)
       if ('jira' in patch.config) config.jira = flag(patch.config.jira)
       if ('github' in patch.config) config.github = flag(patch.config.github)

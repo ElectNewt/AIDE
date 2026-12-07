@@ -511,12 +511,14 @@ An entry in one of the four lists:
 | `title` | all | The name on the tab or the section's heading. |
 | `page` | all | An HTML file in the plugin's folder. |
 | `url` | full pages | A web address (http or https) to show instead of a page of your own. |
+| `ask` | full pages | A web page whose address you give for each project: what to ask for, such as "The address of a Grafana dashboard". |
+| `css` | full pages with a `url` or `ask` | A style sheet in the plugin's folder that AIDE adds to the web page, to hide what is not needed in AIDE. |
 | `command` | sections | A command that prints the section's rows, instead of a page. |
 | `every` | sections with a `command` | For how many seconds what it printed stays good. 300 if you leave it out, 30 at least. |
 | `height` | sections with a `page` | How tall the section is, in pixels. 240 if you leave it out, between 60 and 1200. |
 | `position` | all | Where the piece starts out; see [Where a piece starts out](#where-a-piece-starts-out). |
 
-Each entry has a `title` and one of `page`, `url` and `command`.
+Each entry has a `title` and one of `page`, `url`, `ask` and `command`.
 
 An entry of `checks`: `title`, a `command` that ends without an error when the thing is there, and `fix`,
 which says what to do when it is not. They run in the order given, each with 15 seconds to answer, and
@@ -534,6 +536,14 @@ one that does not pass stops the ones after it.
   it are filled in, for example `https://dash.example.com/d/api?var-branch={branch}`. `{epic}` is the
   ticket of the nearest project that has one; on a project `{ticket}` is that too. Each plugin has storage
   of its own, so you sign in to the site once. A web page gets nothing of AIDE.
+- `ask` (full pages only): a web page whose address you give for each project, for a site where each
+  project has its own page (a dashboard, a board). Until a project has one, its tab asks for the address.
+  The projects inside it use the same address unless they have their own, and the gear at the far end
+  of the tabs changes it. A `url` as well is the address where none is given. The address you give can
+  hold the same values in braces as a `url`.
+- `css` (with `url` or `ask`): a style sheet from the plugin's folder that AIDE adds to the web page each
+  time it loads, for example to hide a site's menus so only the part you need shows. It depends on how
+  the site builds its page, so it can need a change when the site changes.
 - `command` (sections only): a list instead of a page. The command runs in the plugin's folder, only for
   what is on screen, and has 20 seconds to answer. It prints a JSON list of rows (below).
 
