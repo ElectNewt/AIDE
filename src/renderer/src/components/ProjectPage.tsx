@@ -477,7 +477,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
             <span>Start branches from</span>
             <TextSetting
               value={config.baseBranch}
-              placeholder={above.baseBranch ? `${above.baseBranch} (from ${source('baseBranch')})` : 'each repository’s current branch'}
+              placeholder={above.baseBranch ? `${above.baseBranch} (from ${source('baseBranch')})` : 'each repository’s main branch on origin'}
               onSave={(next) => set({ baseBranch: next })}
             />
           </label>

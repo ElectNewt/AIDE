@@ -151,6 +151,25 @@ export async function hasBranch(dir: string, branch: string): Promise<boolean> {
 }
 
 /**
+ * The branch new work in a repository starts from. The one the person chose, else the one the project
+ * names when this repository has it, else origin's main branch (origin/HEAD: "develop" in one
+ * repository, "master" or "main" in another). Undefined when none of these exist: the checkout's HEAD.
+ */
+export async function startBranch(dir: string, chosen?: string, usual?: string): Promise<string | undefined> {
+  if (chosen) {
+    return chosen
+  }
+  if (usual && (await hasBranch(dir, usual))) {
+    return usual
+  }
+  const main = await defaultBranch(dir)
+  if (main && (await hasBranch(dir, main))) {
+    return main
+  }
+  return undefined
+}
+
+/**
  * Where new work on top of a branch should start. Origin's copy, after a short fetch, when it is
  * ahead of the local one: a local "develop" is often weeks old. The local branch when it has commits
  * that origin does not have, so nothing of yours is left out. Without origin, the branch as it is.

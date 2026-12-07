@@ -32,7 +32,7 @@ export interface ProjectConfig {
   effort?: Effort
   permissionMode?: PermissionMode
   branchPrefix?: string
-  /** The branch new worktrees start from, in the repositories that have it. */
+  /** The branch new worktrees start from, in the repositories that have it. The others start from origin's main branch. */
   baseBranch?: string
   /** Files git ignores, one per line, copied from your own checkout into each new worktree. */
   copyFiles?: string
@@ -820,7 +820,8 @@ export interface Api {
   removeProject(id: string): Promise<void>
   /** Looks through the projects' folders again, for repositories cloned or removed meanwhile. */
   rescanProjects(): Promise<void>
-  listBranches(repoId: string): Promise<{ branches: string[]; current: string | null }>
+  /** A repository's local branches, the one checked out, and origin's main branch (origin/HEAD). */
+  listBranches(repoId: string): Promise<{ branches: string[]; current: string | null; main: string | null }>
   /** Gives a thread a repository of one of its projects, with a worktree of its own where the thread uses them. */
   addRepo(threadId: string, repoId: string): Promise<void>
   createThread(input: NewThreadInput): Promise<Thread>
