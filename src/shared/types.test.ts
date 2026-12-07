@@ -5,6 +5,7 @@ import {
   findIssue,
   findPrUrls,
   findTicketKey,
+  givenAddress,
   keyLabel,
   landsAfter,
   movedLayout,
@@ -301,5 +302,29 @@ describe('a plugin page’s address', () => {
     const owner = plugin('obs', [])
     expect(pieceAddress(owner, piece('thread', 'page', 'Logs', { page: 'pages/logs.html' }), { thread }, projects)).toBe('aide-plugin://obs/pages/logs.html')
     expect(pieceAddress(owner, piece('thread', 'page', 'Dash', { url: 'https://d.example.com/{ticket}' }), { thread }, projects)).toBe('https://d.example.com/SHOP-482')
+  })
+})
+
+describe('a page whose address is given per project', () => {
+  const owner = plugin('dash', [])
+  const asks = piece('project', 'page', 'Board', { ask: 'The address of a board' })
+  const key = 'dash/project-page-board'
+  const tree = [
+    project('shop', undefined, { config: { pageAddresses: { [key]: 'https://d.example.com/shop?e={epic}' } } }),
+    project('checkout', 'shop', { ticket: 'SHOP-400' }),
+    project('payments', 'shop', { config: { pageAddresses: { [key]: 'https://d.example.com/payments' } } }),
+    project('stock')
+  ]
+
+  it('shows nothing until an address is given, so the tab asks for one', () => {
+    expect(pieceAddress(owner, asks, { project: tree[3] }, tree)).toBe('')
+  })
+  it('uses the project’s own address, or the nearest one above, filled in', () => {
+    expect(pieceAddress(owner, asks, { project: tree[2] }, tree)).toBe('https://d.example.com/payments')
+    expect(pieceAddress(owner, asks, { project: tree[1] }, tree)).toBe('https://d.example.com/shop?e=SHOP-400')
+    expect(givenAddress(tree, 'checkout', key).from?.id).toBe('shop')
+  })
+  it('falls back to the plugin’s own url where no address is given', () => {
+    expect(pieceAddress(owner, { ...asks, url: 'https://d.example.com/start' }, { project: tree[3] }, tree)).toBe('https://d.example.com/start')
   })
 })

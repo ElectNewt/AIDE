@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { PlaceRef, PlacedPiece, Plugin, PluginKind, PluginPlace, Project, Thread } from '../../../shared/types'
-import { landsAfter, movedLayout, PLUGIN_SCHEME, pieceAddress, pieceKey, piecesFor, pluginNeeds } from '../../../shared/types'
+import { givenAddress, landsAfter, movedLayout, PLUGIN_SCHEME, pieceAddress, pieceKey, piecesFor, pluginNeeds } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { Icon } from './icons'
 
@@ -154,6 +154,7 @@ interface PageView extends HTMLElement {
   canGoBack(): boolean
   getURL(): string
   send(channel: string, ...args: unknown[]): void
+  insertCSS(css: string): Promise<string>
 }
 
 const plain = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -199,7 +200,14 @@ function usePluginView(
       setLoading(false)
       history()
     }
-    const there = (): void => setReady(true)
+    const there = (): void => {
+      setReady(true)
+      // The plugin's style sheet for a web page, again on every page load: it hides what is not needed in AIDE.
+      const css = entry.piece.css
+      if (css && !own) {
+        void page.insertCSS(css).catch(() => undefined)
+      }
+    }
     const broke = (event: Event): void => {
       const error = event as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean }
       // -3 is a load that was replaced by another one, not a failure.
@@ -241,7 +249,7 @@ function usePluginView(
       page.removeEventListener('dom-ready', there)
       page.removeEventListener('ipc-message', asked)
     }
-  }, [own, entry.plugin.id])
+  }, [own, entry.plugin.id, entry.piece.css])
 
   // Tell the plugin's page when what it is shown for changes: a ticket, a branch, the look.
   const theme = useStore((s) => s.settings.theme)
@@ -347,10 +355,112 @@ function PluginPage(props: { at: Place; entry: PlacedPiece; shown: boolean; slot
       </div>
     )
   }
+  if (props.entry.piece.ask) {
+    return <AskedPage {...props} />
+  }
   return <PluginPageView {...props} />
 }
 
-function PluginPageView({ at, entry, shown, slot }: { at: Place; entry: PlacedPiece; shown: boolean; slot: HTMLElement | null }): React.JSX.Element {
+/**
+ * A web page whose address you give for each project. Until there is one, the
+ * tab asks for it; once there is, it shows that page, with a way to change it.
+ */
+function AskedPage(props: { at: Place; entry: PlacedPiece; shown: boolean; slot: HTMLElement | null }): React.JSX.Element {
+  const projects = useStore((s) => s.projects)
+  const [changing, setChanging] = useState(false)
+  const address = pieceAddress(props.entry.plugin, props.entry.piece, props.at, projects)
+  if (!address || changing) {
+    return (
+      <div className={`plugin-page ${props.shown ? '' : 'away'}`}>
+        <AskAddress at={props.at} entry={props.entry} onDone={address ? () => setChanging(false) : undefined} />
+      </div>
+    )
+  }
+  // A new address is a new page: it loads from the start.
+  return <PluginPageView key={address} {...props} onChange={() => setChanging(true)} />
+}
+
+/** Asks for the web address a page shows for this project, and for the projects inside it. */
+function AskAddress({ at, entry, onDone }: { at: Place; entry: PlacedPiece; onDone?(): void }): React.JSX.Element {
+  const projects = useStore((s) => s.projects)
+  const projectId = at.thread ? at.thread.projectId : at.project.id
+  const project = projects.find((known) => known.id === projectId)
+  const given = givenAddress(projects, projectId, entry.key)
+  const [value, setValue] = useState(given.address)
+  const [busy, setBusy] = useState(false)
+  const typed = value.trim()
+  const fits = /^https?:\/\/\S+$/i.test(typed)
+  const save = (address: string): void => {
+    setBusy(true)
+    void attempt(api.updateProject(projectId, { config: { pageAddresses: { [entry.key]: address } } })).then(() => {
+      setBusy(false)
+      onDone?.()
+    })
+  }
+  const inherited = given.from && given.from.id !== projectId
+  return (
+    <div className="plugin-needs-page plugin-ask">
+      <h3>{entry.piece.title}</h3>
+      <p className="muted">{entry.piece.ask}</p>
+      <form
+        className="plugin-ask-row"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (fits && !busy) {
+            save(typed)
+          }
+        }}
+      >
+        <input
+          className="input"
+          autoFocus
+          value={value}
+          disabled={busy}
+          placeholder="https://…"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && onDone) {
+              event.stopPropagation()
+              onDone()
+            }
+          }}
+        />
+        <button className="btn primary small" type="submit" disabled={!fits || busy}>
+          Show it here
+        </button>
+        {onDone && (
+          <button className="btn small" type="button" disabled={busy} onClick={onDone}>
+            Cancel
+          </button>
+        )}
+      </form>
+      <p className="muted small">
+        For {project?.name ?? 'this project'} and the projects inside it.
+        {inherited && ` Now it shows the one of ${given.from?.name}.`}
+      </p>
+      {given.address && !inherited && (
+        <button className="link small" disabled={busy} onClick={() => save('')}>
+          Show nothing here
+        </button>
+      )}
+    </div>
+  )
+}
+
+function PluginPageView({
+  at,
+  entry,
+  shown,
+  slot,
+  onChange
+}: {
+  at: Place
+  entry: PlacedPiece
+  shown: boolean
+  slot: HTMLElement | null
+  /** For a page whose address you gave: change it. */
+  onChange?(): void
+}): React.JSX.Element {
   const view = usePluginView(at, entry, 'plugin-view')
   return (
     // Kept in the page while another tab shows, so it does not load again every time you come back to it.
@@ -360,6 +470,11 @@ function PluginPageView({ at, entry, shown, slot }: { at: Place; entry: PlacedPi
         createPortal(
           <>
             {view.loading && <span className="spinner" />}
+            {onChange && (
+              <button className="icon-btn tiny" title="Change the address it shows for this project" onClick={onChange}>
+                <Icon name="gear" size={13} />
+              </button>
+            )}
             {view.canBack && (
               <button className="icon-btn tiny" title="Back" onClick={view.back}>
                 ‹

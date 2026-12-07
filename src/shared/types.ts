@@ -42,6 +42,8 @@ export interface ProjectConfig {
   tidy?: boolean
   /** Plugins that are not used for this part of the tree, by id. */
   pluginsOff?: string[]
+  /** The web address you gave a plugin's page that asks for one, by "plugin/piece". Projects inside use it too. */
+  pageAddresses?: Record<string, string>
   /** Standing instructions for every agent that works under this project. */
   instructions?: string
   /** Switches an integration off (or back on) for this part of the tree. */
@@ -453,6 +455,10 @@ export interface PluginPiece {
   page?: string
   /** A page can be a web address instead, with {ticket}, {branch} and the like filled in. */
   url?: string
+  /** A web page whose address you give per project: what to ask for. The address given wins over url. */
+  ask?: string
+  /** A style sheet from the plugin's folder, added to its web page: to hide what is not needed in AIDE. */
+  css?: string
   /** A section can be rows printed by a command of the plugin instead. */
   command?: string
   /** How many seconds what a section's command printed stays good. */
@@ -612,9 +618,27 @@ export function pluginUrl(template: string, at: { thread?: Thread; project?: Pro
   return template.replace(/\{(\w+)\}/g, (whole, name: string) => (Object.hasOwn(values, name) ? encodeURIComponent(values[name]) : whole))
 }
 
-/** Where a piece that shows a page starts: the plugin's own page, or its web address filled in. */
+/**
+ * The address you gave a page that asks for one, for work in a project: the
+ * project's own, or that of the nearest project above that has one.
+ */
+export function givenAddress(projects: Project[], projectId: string | undefined, key: string): { address: string; from?: Project } {
+  const from = [...projectChain(projects, projectId)].reverse().find((project) => project.config?.pageAddresses?.[key])
+  return { address: from?.config?.pageAddresses?.[key] ?? '', from }
+}
+
+/**
+ * Where a piece that shows a page starts: the plugin's own page, or its web
+ * address filled in. A page that asks for its address starts from the one you
+ * gave; empty when there is none, so you are asked.
+ */
 export function pieceAddress(plugin: Plugin, piece: PluginPiece, at: { thread?: Thread; project?: Project }, projects: Project[]): string {
-  return piece.page ? `${PLUGIN_SCHEME}://${plugin.id}/${piece.page}` : pluginUrl(piece.url ?? '', at, projects)
+  if (piece.page) {
+    return `${PLUGIN_SCHEME}://${plugin.id}/${piece.page}`
+  }
+  const given = piece.ask ? givenAddress(projects, at.thread ? at.thread.projectId : at.project?.id, pieceKey(plugin, piece)).address : ''
+  const template = given || piece.url || ''
+  return template ? pluginUrl(template, at, projects) : ''
 }
 
 export type SecretName = 'jira' | 'github'
