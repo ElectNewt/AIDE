@@ -940,7 +940,7 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
   const own = thread.repos.filter((repo) => repo.isolated)
   if (thread.state === 'done' && !own.length) return
   if (!resolveConfig(store.state.projects, store.state.settings, thread.projectId).tidy) return
-  if (tidying.has(thread.id) || thread.run !== 'idle' || thread.queue.length || thread.pending || isPreparing(thread.id)) return
+  if (tidying.has(thread.id) || thread.run !== 'idle' || thread.queue.length || thread.pending || thread.background?.length || isPreparing(thread.id)) return
   if (!asked && (visible.has(thread.id) || Date.now() - Math.max(since, thread.updatedAt) < TIDY_AFTER_MS)) return
 
   tidying.add(thread.id)
@@ -969,7 +969,8 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
 
     // Found by its branch until now; once the branch is gone the thread keeps them by their links.
     for (const pr of prs) if (!thread.prs.includes(pr.url)) thread.prs.push(pr.url)
-    // A shell sitting in a worktree would keep Windows from removing the folder.
+    // A shell or a Claude Code process sitting in a worktree would keep Windows from removing the folder.
+    if (own.length) await agents.close(thread.id)
     if (own.length && terminals.close(thread.id)) await new Promise((resolve) => setTimeout(resolve, 400))
     const removed: string[] = []
     const branches = new Set<string>()
@@ -1515,6 +1516,10 @@ const api: Api = {
     await agents.stop(threadId)
   },
 
+  async stopTask(threadId, taskId) {
+    await agents.stopTask(threadId, taskId)
+  },
+
   async respond(threadId, requestId, response) {
     agents.respond(threadId, requestId, response)
   },
@@ -1605,6 +1610,8 @@ const api: Api = {
     const thread = requireThread(threadId)
     agents.cancelMcpLogin(threadId)
     await agents.stop(threadId)
+    // Its Claude Code process works in the thread's folders, and so does what it runs in the background.
+    await agents.close(threadId)
     // So would a setup command that is still running there.
     heldForSetup.delete(threadId)
     const jobs = [...(setups.get(threadId) ?? [])]
@@ -2211,6 +2218,7 @@ void app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   terminals?.closeAll()
+  void agents?.closeAll()
   store?.flush()
 })
 

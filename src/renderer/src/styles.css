@@ -4045,3 +4045,39 @@ body.dragging-piece webview {
 .code.diff > .del > .sign {
   color: var(--danger);
 }
+
+/* Work the agent left running in the background: one line each, with its own stop. */
+.background-work {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.background-task {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  min-width: 0;
+}
+.background-task .working-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.background-label {
+  font-size: 12px;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+.background-stop {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.background-stop:hover:not(:disabled) {
+  color: var(--danger);
+  text-decoration: none;
+}

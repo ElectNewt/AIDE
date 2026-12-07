@@ -94,6 +94,8 @@ export class Store {
         t.lastError = 'Interrupted when AIDE was closed. Send a message to continue.'
       }
       t.recapPending = false
+      // Background work ended with the process that ran it.
+      t.background = undefined
       return this.migrate(t, repos)
     })
     const saved = (raw.settings ?? {}) as Partial<Settings>
