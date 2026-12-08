@@ -225,6 +225,16 @@ describe('the Claude Code process of a thread', () => {
     await agents.close(thread.id)
   })
 
+  it('tells the agent not to write code comments, which the prompt of newer models leaves out', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'one')
+    await until(() => texts(items).includes('Done: one') && thread.run === 'idle')
+    const append = String((processes[0].options.systemPrompt as { append?: string }).append)
+    expect(append).toContain('Code comments: do not write them.')
+    expect(append).toContain('remove every comment line it adds')
+    await agents.close(thread.id)
+  })
+
   it('ends only the turn on Stop; the process and its background work go on', async () => {
     const { agents, thread, items } = setup()
     agents.send(thread.id, 'warm up')

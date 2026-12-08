@@ -73,6 +73,13 @@ export interface Host {
 /** The built-in tools AIDE gives an agent whose project has more repositories than the thread uses. */
 const AIDE_SERVER = 'aide'
 
+const CODE_COMMENTS = [
+  'Code comments: do not write them. This covers inline comments, comment blocks and doc comments, in code and in tests.',
+  'A comment repeats the code, goes stale, or lets a shortcut stay in. Names and structure say what the code does. The reason for a change goes in the commit message or the pull request. A known shortcut or open problem becomes a ticket.',
+  'Leave the comments that are already there, unless your change makes one wrong. Write a comment only when the user or the repository\'s own instructions ask for it.',
+  'Before you finish a change, look at its diff and remove every comment line it adds.'
+].join(' ')
+
 /** Built-in commands that only make sense inside Claude Code's own terminal UI. */
 const TERMINAL_ONLY = new Set([
   'agents', 'auto-mode-setup', 'autocompact', 'chrome', 'color', 'config', 'doctor', 'effort', 'exit', 'fast',
@@ -845,9 +852,10 @@ export class AgentManager {
           `Mention #${number} in the pull request description, so the two are linked.`
       )
     }
+    parts.push(CODE_COMMENTS)
     const standing = this.host.instructionsFor(thread)
     if (standing) parts.unshift(standing)
-    return parts.length ? parts.join('\n\n') : undefined
+    return parts.join('\n\n')
   }
 
   /** How full the thread's context window is, as the session itself counts it. */
