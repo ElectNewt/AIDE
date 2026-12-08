@@ -30,6 +30,7 @@ import { findPrUrls, permissionGroup } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as attachments from './attachments'
 import * as git from './git'
+import { signInToMcp, type SignInSession } from './mcpSignIn'
 import { hasOwnMemoryFolder, memoryFolderOf } from './memory'
 import { isInside } from './projects'
 import { repoAgents, repoMcpServers } from './repoSetup'
@@ -1202,21 +1203,12 @@ export class AgentManager {
     this.logins.set(thread.id, cancel)
     try {
       await this.withIdleSession(thread, 5 * 60_000 + 15_000, async (q) => {
-        // Not part of the SDK's published types yet, so check that it is there.
-        const session = q as Query & {
-          mcpAuthenticate?: (name: string) => Promise<{ authUrl?: string; requiresUserAction?: boolean }>
-        }
-        if (!session.mcpAuthenticate) {
-          throw new Error(`This version of Claude Code cannot sign in from here. Run "claude mcp login ${server}" in a terminal.`)
-        }
-        const started = await session.mcpAuthenticate(server)
-        if (started.authUrl) this.host.openExternal(started.authUrl)
-        const deadline = Date.now() + 5 * 60_000
-        while (Date.now() < deadline && !cancel.signal.aborted) {
-          await new Promise((r) => setTimeout(r, 1500))
-          const now = (await q.mcpServerStatus()).find((s) => s.name === server)?.status
-          if (now && now !== 'needs-auth' && now !== 'pending') break
-        }
+        await signInToMcp(q as unknown as SignInSession, server, {
+          open: (url) => this.host.openExternal(url),
+          signal: cancel.signal,
+          timeoutMs: 5 * 60_000,
+          everyMs: 2000
+        })
         await this.readSession(thread, q)
       })
     } finally {

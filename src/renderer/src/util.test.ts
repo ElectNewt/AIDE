@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Thread } from '../../shared/types'
-import { ago, bucketOf, duration, elapsed, resetsIn, statusLabel, tokens, usageLevel } from './util'
+import { ago, bucketOf, duration, elapsed, filterMcp, mcpCommand, resetsIn, statusLabel, tokens, usageLevel } from './util'
 
 const thread = (more: Partial<Thread>): Thread => ({ state: 'open', run: 'idle', unread: false, ...more }) as Thread
 
@@ -53,5 +53,50 @@ describe('times and amounts as you read them', () => {
     expect(tokens(1_200_000)).toBe('1.2M')
     expect(tokens(12_000_000)).toBe('12M')
     expect([10, 70, 89, 90].map(usageLevel)).toEqual(['ok', 'busy', 'busy', 'over'])
+  })
+})
+
+describe('the /mcp command', () => {
+  it('is answered by AIDE, with what follows it as the filter', () => {
+    expect(mcpCommand('/mcp')).toBe('')
+    expect(mcpCommand('  /mcp  ')).toBe('')
+    expect(mcpCommand('/mcp acme docs')).toBe('acme docs')
+    expect(mcpCommand('/MCP shop')).toBe('shop')
+  })
+  it('leaves every other message for the agent', () => {
+    expect(mcpCommand('/mcpx')).toBeUndefined()
+    expect(mcpCommand('/mcp-setup')).toBeUndefined()
+    expect(mcpCommand('look at /mcp')).toBeUndefined()
+    expect(mcpCommand('/compact')).toBeUndefined()
+  })
+})
+
+describe('filtering MCP servers', () => {
+  const servers = [
+    { name: 'claude.ai Acme Docs', status: 'needs-auth' },
+    { name: 'claude.ai Shop', status: 'connected' },
+    { name: 'shop-search', status: 'failed' }
+  ]
+  const label = (status: string): string => ({ 'needs-auth': 'Needs sign-in', connected: 'Connected', failed: 'Failed' })[status] ?? status
+  const names = (filter: string): string[] => filterMcp(servers, filter, label).map((s) => s.name)
+
+  it('shows all of them while the filter is empty', () => {
+    expect(names('')).toHaveLength(3)
+    expect(names('   ')).toHaveLength(3)
+  })
+  it('matches part of the name, in any case', () => {
+    expect(names('SHOP')).toEqual(['claude.ai Shop', 'shop-search'])
+    expect(names('docs')).toEqual(['claude.ai Acme Docs'])
+  })
+  it('needs every word, in any order', () => {
+    expect(names('docs acme')).toEqual(['claude.ai Acme Docs'])
+    expect(names('shop claude')).toEqual(['claude.ai Shop'])
+  })
+  it('matches the state as it is shown', () => {
+    expect(names('failed')).toEqual(['shop-search'])
+    expect(names('sign-in')).toEqual(['claude.ai Acme Docs'])
+  })
+  it('finds nothing when nothing matches', () => {
+    expect(names('figma')).toEqual([])
   })
 })

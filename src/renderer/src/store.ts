@@ -104,6 +104,8 @@ interface UiState {
   terminals: Record<string, boolean>
   /** Whether the context panel on the right is shown. */
   showContext: boolean
+  /** `/mcp` was typed in a thread: its side panel unfolds the MCP servers, filtered by what followed it. */
+  mcpRequest: { threadId: string; filter: string; at: number } | null
   /** Shown when you return to a thread after a while: how long you were away. */
   reentry: { threadId: string; awayMs: number } | null
   dialog: Dialog
@@ -132,6 +134,9 @@ interface UiState {
   dragPiece: { key: string; place: PluginPlace; kind: PluginKind } | null
   setDragPiece(piece: { key: string; place: PluginPlace; kind: PluginKind } | null): void
   setShowContext(show: boolean): void
+  /** Shows the side panel with the thread's MCP servers unfolded and filtered. */
+  showMcp(threadId: string, filter: string): void
+  clearMcpRequest(): void
   setDraft(threadId: string, text: string): void
   setDraftImages(owner: string, images: Attachment[]): void
   clearFocusItem(): void
@@ -241,6 +246,7 @@ export const useStore = create<UiState>((set, get) => ({
   reentry: null,
   dialog: null,
   openFile: null,
+  mcpRequest: null,
   error: null,
 
   async init() {
@@ -446,6 +452,18 @@ export const useStore = create<UiState>((set, get) => ({
   setShowContext(showContext) {
     localStorage.setItem('aide.context', showContext ? 'shown' : 'hidden')
     set({ showContext })
+  },
+
+  showMcp(threadId, filter) {
+    // The side panel shows the thread that has your focus; in a split, that is the pane you typed in.
+    if (get().selectedId !== threadId) {
+      get().focusPane(threadId)
+    }
+    get().setShowContext(true)
+    set({ mcpRequest: { threadId, filter, at: Date.now() } })
+  },
+  clearMcpRequest() {
+    set({ mcpRequest: null })
   },
 
   setDraft(threadId, text) {
