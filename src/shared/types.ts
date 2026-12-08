@@ -1054,6 +1054,16 @@ export function findPrUrls(text: string): string[] {
   return [...found]
 }
 
+export function closedPrs(prs: string[], output: string): string[] {
+  const closed = [...output.matchAll(/\bClosed pull request ([\w.-]+)\/([\w.-]+)#(\d+)/g)].map(([, owner, repo, number]) =>
+    `${owner}/${repo}/pull/${number}`.toLowerCase()
+  )
+  return prs.filter((url) => {
+    const ref = parsePrUrl(url)
+    return ref !== undefined && closed.includes(`${ref.owner}/${ref.repo}/pull/${ref.number}`.toLowerCase())
+  })
+}
+
 /** A GitHub issue, as linked in a thread's first message. Title and state come from GitHub when it can be asked. */
 export interface IssueRef {
   url: string

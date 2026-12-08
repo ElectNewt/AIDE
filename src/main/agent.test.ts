@@ -175,6 +175,57 @@ describe('the Claude Code process of a thread', () => {
     expect(processes[0].inputEnded).toBe(true)
   })
 
+  it('carries a conversation on under a new session id each time its process starts again', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'one')
+    await until(() => texts(items).includes('Done: one') && thread.run === 'idle')
+    expect(processes[0].options).toMatchObject({ resume: 'session-1', forkSession: true })
+    processes[0].emit({ type: 'system', subtype: 'init', session_id: 'session-2', model: 'claude-opus-5-5', mcp_servers: [] })
+    await until(() => thread.sessionId === 'session-2')
+    await agents.close(thread.id)
+
+    agents.send(thread.id, 'two')
+    await until(() => texts(items).includes('Done: two') && thread.run === 'idle')
+    expect(processes[1].options).toMatchObject({ resume: 'session-2', forkSession: true })
+    await agents.close(thread.id)
+  })
+
+  it('lets go of a pull request the agent closes in the turn that opened it, and keeps one closed later', async () => {
+    const { agents, thread, items } = setup()
+    const bash = (id: string, command: string, result: string): void => {
+      processes[0].emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } })
+      processes[0].emit({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, content: result }] } })
+    }
+    agents.send(thread.id, 'ship it')
+    await until(() => texts(items).includes('Done: ship it') && thread.run === 'idle')
+    bash('tool-1', 'gh pr create --repo acme/shop-fork --title Fix', 'https://github.com/acme/shop-fork/pull/1')
+    await until(() => thread.prs.includes('https://github.com/acme/shop-fork/pull/1'))
+    bash('tool-2', 'gh pr create --repo acme/shop --title Fix', 'https://github.com/acme/shop/pull/9')
+    bash('tool-3', 'gh pr close 1 --repo acme/shop-fork', '✓ Closed pull request acme/shop-fork#1 (Fix)')
+    await until(() => !thread.prs.includes('https://github.com/acme/shop-fork/pull/1'))
+    expect(thread.prs).toEqual(['https://github.com/acme/shop/pull/9'])
+    processes[0].answer('Done')
+    await until(() => texts(items).includes('Done') && thread.run === 'idle')
+
+    agents.send(thread.id, 'close it')
+    await until(() => texts(items).includes('Done: close it') && thread.run === 'idle')
+    bash('tool-4', 'gh pr close 9 --repo acme/shop', '✓ Closed pull request acme/shop#9 (Fix)')
+    processes[0].answer('Closed')
+    await until(() => texts(items).includes('Closed') && thread.run === 'idle')
+    expect(thread.prs).toEqual(['https://github.com/acme/shop/pull/9'])
+    await agents.close(thread.id)
+  })
+
+  it('starts a first conversation without forking', async () => {
+    const { agents, thread, items } = setup()
+    thread.sessionId = undefined
+    agents.send(thread.id, 'hello')
+    await until(() => texts(items).includes('Done: hello') && thread.run === 'idle')
+    expect(processes[0].options.resume).toBeUndefined()
+    expect(processes[0].options.forkSession).toBeFalsy()
+    await agents.close(thread.id)
+  })
+
   it('keeps work in the background running after the turn, and shows the turn Claude Code starts when it ends', async () => {
     const { agents, thread, items } = setup()
     agents.send(thread.id, 'build it')
@@ -222,6 +273,16 @@ describe('the Claude Code process of a thread', () => {
     expect(processes[0].inputEnded).toBe(true)
     expect(processes[1].received).toEqual(['three'])
     expect(String((processes[1].options.systemPrompt as { append?: string }).append)).toContain('SHOP-482')
+    await agents.close(thread.id)
+  })
+
+  it('tells the agent not to write code comments, which the prompt of newer models leaves out', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'one')
+    await until(() => texts(items).includes('Done: one') && thread.run === 'idle')
+    const append = String((processes[0].options.systemPrompt as { append?: string }).append)
+    expect(append).toContain('Code comments: do not write them.')
+    expect(append).toContain('remove every comment line it adds')
     await agents.close(thread.id)
   })
 
