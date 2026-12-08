@@ -4,8 +4,13 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 
 ## What it does
 
+The projects, tickets, pull requests and plugin data in the pictures below are made up.
+
 - **One thread per task.** Each thread is a Claude Code session with its own conversation, plan, changed
   files and status. You start one by writing what you want (`Ctrl+N`); nothing else has to be filled in.
+
+  ![A thread: the conversation, where it stands, its ticket, plan and pull request](docs/screenshots/thread.png)
+
 - **Projects are what you are working on.** A project is "working on X": it holds the threads of that work
   and the configuration they share. Projects go inside projects to any depth, so an initiative can hold its
   epics, an epic its tasks and a task its sub-tasks. `+` beside *Projects* makes one; a project's page makes
@@ -14,6 +19,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   stands for: a Jira key, or the link of a GitHub issue. The page then shows it in full, read fresh each
   time you open it: key, state, title and what it says. The key and state also show beside the project in
   the tree. Threads on that ticket or issue are filed under the project by themselves.
+
+  ![A project page with its Jira epic, a plugin section and its threads](docs/screenshots/project.png)
+
 - **Threads by sub-project.** A project's page lists its own threads first, then each sub-project under
   its name, as deep as they go, with the ticket it stands for; a click on the name opens that sub-project.
 - **Configuration is inherited.** A project's page sets, for everything under it: the folders its
@@ -92,6 +100,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
   instead. When a thread does ask, *Always allow commands* (or file changes, web access, a server's tools)
   settles that kind of action for the thread, and *Allow all* settles everything. Edits aimed at an
   original checkout are still turned away in every mode.
+
+  ![A thread asking permission to run a command](docs/screenshots/needs-you.png)
+
 - **Leave it for another day.** Threads, their conversation, plan and summary stay on disk until you delete
   them, their worktrees until you delete the thread or its pull requests are merged, and so does what you
   typed and did not send. An agent that was running when you closed
@@ -108,6 +119,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Review without leaving.** See each thread's diff against the commit it started from, or open the
   worktree in your editor. The code is coloured by its language, as in an
   editor, in the changes and in the whole file.
+
+  ![The diff of a file the thread changed](docs/screenshots/diff.png)
+
 - **Several repositories per thread.** A task that touches more than one repository gets a worktree and the
   same branch name in each, side by side under `~/.aide/worktrees/<thread>/`. A thread that starts in a
   known repository works from inside it, so that repository's own Claude settings, skills and MCP servers
@@ -127,6 +141,9 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Commit, push, pull request.** From the thread: commit its changes, push its branch and open the pull
   request, per repository. The pull request then shows up in the thread's links.
 - **Light or dark.** Light by default; Settings has the choice, including following the system.
+
+  ![A working thread in the dark look](docs/screenshots/dark.png)
+
 - **Search every conversation.** The switcher (`Ctrl+K`) also looks inside all conversations and jumps to
   the message it finds.
 - **A terminal in every thread.** A real shell that opens in the thread's own folder (its worktree), under
@@ -141,6 +158,10 @@ A thread-first IDE for working with AI agents, for Windows and macOS.
 - **Plugins of your own.** A folder with a small manifest adds pages and sections of your own to a project
   or to a thread, each a piece you can have or leave out. No server, and AIDE itself does not change. See
   below.
+
+  ![A plugin’s dashboard page on a project](docs/screenshots/plugin-project-page.png)
+
+  ![A plugin’s logs page in a thread](docs/screenshots/plugin-thread-page.png)
 
 ## Integrations
 
