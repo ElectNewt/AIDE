@@ -223,3 +223,27 @@ export function loadLevel(openThreads: number): LoadLevel {
   if (openThreads <= 8) return 'heavy'
   return 'over'
 }
+
+/**
+ * What was typed after `/mcp`, when the message is that command: AIDE answers it itself by showing the
+ * thread's MCP servers. Undefined for every other message, which goes to the agent.
+ */
+export function mcpCommand(text: string): string | undefined {
+  const match = /^\/mcp(?:\s+([\s\S]*))?$/i.exec(text.trim())
+  if (!match) {
+    return undefined
+  }
+  return (match[1] ?? '').trim()
+}
+
+/** The servers whose name or state holds every word of the filter, in any order and case. */
+export function filterMcp<T extends { name: string; status: string }>(servers: T[], filter: string, label: (status: string) => string): T[] {
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) {
+    return servers
+  }
+  return servers.filter((server) => {
+    const text = `${server.name} ${label(server.status)}`.toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}

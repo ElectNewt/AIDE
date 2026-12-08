@@ -5,7 +5,7 @@ import type { Item, PendingRequest, Skill, Thread } from '../../../shared/types'
 import { permissionGroup } from '../../../shared/types'
 import { describeTool } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
-import { bucketOf, duration, elapsed, placeLabel, statusLabel, tokens, usageLevel } from '../util'
+import { bucketOf, duration, elapsed, mcpCommand, placeLabel, statusLabel, tokens, usageLevel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
 import { AttachButton, Shots, addImages, imagesIn, useDrop, useImages } from './Attachments'
 import { DiffView } from './DiffView'
@@ -16,6 +16,14 @@ import { StatusMark } from './Sidebar'
 
 const EMPTY: Item[] = []
 const NO_SKILLS: Skill[] = []
+
+/** Claude Code's `/mcp` needs its terminal, so AIDE answers it: the side panel shows the thread's MCP servers. */
+const MCP_COMMAND: Skill = {
+  name: 'mcp',
+  description: 'Find an MCP server in the side panel and sign in to it',
+  argumentHint: '[part of its name]',
+  builtin: true
+}
 
 const Prose = memo(function Prose({ text }: { text: string }) {
   return (
@@ -445,7 +453,8 @@ function ContextMeter({ thread }: { thread: Thread }): React.JSX.Element | null 
 
 function Composer({ thread }: { thread: Thread }): React.JSX.Element {
   const text = useStore((s) => s.drafts[thread.id]) ?? ''
-  const skills = useStore((s) => s.skills[thread.id]) ?? NO_SKILLS
+  const known = useStore((s) => s.skills[thread.id]) ?? NO_SKILLS
+  const skills = useMemo(() => (known.some((skill) => skill.name === MCP_COMMAND.name) ? known : [...known, MCP_COMMAND]), [known])
   const setText = (value: string): void => useStore.getState().setDraft(thread.id, value)
   const { images, adding, remove, clear } = useImages(thread.id)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -479,6 +488,13 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
     const value = text.trim()
     // An image that is still being read goes with the message, so the message waits for it.
     if ((!value && !images.length) || adding) return
+    const mcp = images.length ? undefined : mcpCommand(value)
+    if (mcp !== undefined) {
+      // Not a message for the agent: it spends no turn, and works while the agent is busy too.
+      setText('')
+      useStore.getState().showMcp(thread.id, mcp)
+      return
+    }
     setText('')
     clear()
     useStore.getState().dismissReentry()

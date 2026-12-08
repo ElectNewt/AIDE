@@ -1875,6 +1875,10 @@ textarea:focus {
   font-size: 12px;
   color: var(--muted);
 }
+.mcp-filter {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
 .panel-section h4 .clickable {
   display: inline-flex;
   align-items: center;

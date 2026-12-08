@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FileChange, LinkGroup, LinkItem, PlacedPiece, Skill, Thread, ThreadRepo } from '../../../shared/types'
 import { allowedLabel, pluginNeeds, projectChain } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
+import { ago, filterMcp, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
 import { dragHandle, DropSlot, PluginFrame, PluginNeeds, useDrop, usePieces } from './PluginTabs'
 import type { Place } from './PluginTabs'
@@ -29,7 +29,7 @@ const PROVIDER: Record<string, string> = {
 }
 
 /** Remembers whether a section of the side panel is unfolded, across threads and restarts. */
-function useFold(name: string, initially = false): [boolean, () => void] {
+function useFold(name: string, initially = false): [boolean, () => void, (open: boolean) => void] {
   const key = `aide.fold.${name}`
   const [open, setOpen] = useState(() => {
     const saved = localStorage.getItem(key)
@@ -40,7 +40,11 @@ function useFold(name: string, initially = false): [boolean, () => void] {
       localStorage.setItem(key, was ? '0' : '1')
       return !was
     })
-  return [open, toggle]
+  const set = (now: boolean): void => {
+    localStorage.setItem(key, now ? '1' : '0')
+    setOpen(now)
+  }
+  return [open, toggle, set]
 }
 
 /** A section's heading. Click it to fold the section away; what is passed as `after` stays at the right. */
@@ -837,20 +841,55 @@ const MCP_LABEL: Record<string, string> = {
   disabled: 'Disabled'
 }
 
+/** From this many servers on, the section has a box to find one by its name. */
+const MCP_FILTER_FROM = 8
+
+const mcpLabel = (status: string): string => MCP_LABEL[status] ?? status
+
 /**
  * The MCP servers this thread's agent has, as Claude Code loaded them from
  * your own configuration. Folded away until you want them; a server the agent
- * needs asks for its sign-in in the conversation.
+ * needs asks for its sign-in in the conversation. `/mcp` in the message box
+ * unfolds them here, filtered by what you typed after it.
  */
 function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
-  const [open, toggle] = useFold('mcp')
+  const [open, toggle, setOpen] = useFold('mcp')
   const [signingIn, setSigningIn] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  if (!thread.mcp.length) return null
+  const [filter, setFilter] = useState('')
+  // You asked for the list with /mcp: it is shown even while Claude Code reports no servers.
+  const [asked, setAsked] = useState(false)
+  const request = useStore((s) => s.mcpRequest)
+  const section = useRef<HTMLElement>(null)
+  const box = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!request || request.threadId !== thread.id) {
+      return
+    }
+    useStore.getState().clearMcpRequest()
+    setOpen(true)
+    setAsked(true)
+    setFilter(request.filter)
+    // After the section has unfolded: bring it into view, and put the cursor in its box to narrow the list.
+    requestAnimationFrame(() => {
+      section.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      box.current?.focus()
+    })
+    // setOpen is new at each render; the request is what this answers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, thread.id])
+
+  if (!thread.mcp.length && !asked) {
+    return null
+  }
   const connected = thread.mcp.filter((s) => s.status === 'connected').length
   // A server you have not signed in to is not a problem: many are never used. Only one that broke is marked.
   const failed = thread.mcp.filter((server) => server.status === 'failed').length
-  const shown = open ? [...thread.mcp].sort((a, b) => Number(a.status === 'connected') - Number(b.status === 'connected')) : []
+  const filtering = open && (thread.mcp.length >= MCP_FILTER_FROM || filter !== '')
+  const shown = open
+    ? [...filterMcp(thread.mcp, filtering ? filter : '', mcpLabel)].sort((a, b) => Number(a.status === 'connected') - Number(b.status === 'connected'))
+    : []
 
   const signIn = async (server: string): Promise<void> => {
     setSigningIn(server)
@@ -864,7 +903,7 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
   }
 
   return (
-    <section className="panel-section">
+    <section className="panel-section" ref={section}>
       <Head
         open={open}
         toggle={toggle}
@@ -882,6 +921,25 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
         </span>
         {!open && failed > 0 && <span className="attention-dot failed" title={`${failed} ${failed === 1 ? 'server' : 'servers'} failed to connect`} />}
       </Head>
+      {open && !thread.mcp.length && <p className="small">Claude Code reports no MCP servers for this thread.</p>}
+      {filtering && (
+        <input
+          ref={box}
+          className="input mcp-filter"
+          type="search"
+          value={filter}
+          placeholder="Find a server by its name"
+          spellCheck={false}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && filter) {
+              e.stopPropagation()
+              setFilter('')
+            }
+          }}
+        />
+      )}
+      {filtering && filter.trim() && !shown.length && <p className="small">No server matches “{filter.trim()}”.</p>}
       <ul className="mcp">
         {shown.map((server) => (
           <li key={server.name}>
@@ -892,7 +950,7 @@ function Mcp({ thread }: { thread: Thread }): React.JSX.Element | null {
               >
                 {server.name}
               </span>
-              <span className={`pill tone-${MCP_TONE[server.status] ?? 'neutral'}`}>{MCP_LABEL[server.status] ?? server.status}</span>
+              <span className={`pill tone-${MCP_TONE[server.status] ?? 'neutral'}`}>{mcpLabel(server.status)}</span>
             </span>
             {server.status === 'needs-auth' &&
               (signingIn === server.name ? (
