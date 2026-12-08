@@ -517,6 +517,7 @@ export class AgentManager {
       options: {
         ...options,
         resume: thread.sessionId,
+        forkSession: Boolean(thread.sessionId),
         abortController: session.abort,
         model: thread.model || undefined,
         effort: thread.effort || undefined,

@@ -175,6 +175,31 @@ describe('the Claude Code process of a thread', () => {
     expect(processes[0].inputEnded).toBe(true)
   })
 
+  it('carries a conversation on under a new session id each time its process starts again', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'one')
+    await until(() => texts(items).includes('Done: one') && thread.run === 'idle')
+    expect(processes[0].options).toMatchObject({ resume: 'session-1', forkSession: true })
+    processes[0].emit({ type: 'system', subtype: 'init', session_id: 'session-2', model: 'claude-opus-5-5', mcp_servers: [] })
+    await until(() => thread.sessionId === 'session-2')
+    await agents.close(thread.id)
+
+    agents.send(thread.id, 'two')
+    await until(() => texts(items).includes('Done: two') && thread.run === 'idle')
+    expect(processes[1].options).toMatchObject({ resume: 'session-2', forkSession: true })
+    await agents.close(thread.id)
+  })
+
+  it('starts a first conversation without forking', async () => {
+    const { agents, thread, items } = setup()
+    thread.sessionId = undefined
+    agents.send(thread.id, 'hello')
+    await until(() => texts(items).includes('Done: hello') && thread.run === 'idle')
+    expect(processes[0].options.resume).toBeUndefined()
+    expect(processes[0].options.forkSession).toBeFalsy()
+    await agents.close(thread.id)
+  })
+
   it('keeps work in the background running after the turn, and shows the turn Claude Code starts when it ends', async () => {
     const { agents, thread, items } = setup()
     agents.send(thread.id, 'build it')
