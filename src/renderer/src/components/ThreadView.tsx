@@ -3,7 +3,7 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Item, PendingRequest, Skill, Thread } from '../../../shared/types'
 import { permissionGroup } from '../../../shared/types'
-import { describeTool } from '../../../shared/tools'
+import { describeTool, summarizeTools } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
 import { bucketOf, duration, elapsed, mcpCommand, placeLabel, statusLabel, tokens, usageLevel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
@@ -83,6 +83,31 @@ const ToolRow = memo(function ToolRow({ item }: { item: Extract<Item, { kind: 't
   )
 })
 
+function ToolGroup({ tools, reveal }: { tools: Extract<Item, { kind: 'tool' }>[]; reveal: boolean }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  if (reveal && !open) setOpen(true)
+  const running = tools.find((t) => !t.done)
+  const failed = tools.filter((t) => t.isError).length
+  const text = running ? describeTool(running.name, running.input) : summarizeTools(tools)
+  return (
+    <div className={`tools ${open ? 'open' : ''}`}>
+      <button className="tool-head tools-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className={`tool-state ${running ? 'run' : failed ? 'bad' : 'ok'}`}>{running ? '' : failed ? '✕' : '✓'}</span>
+        <span className="tool-text">{text}</span>
+        {failed > 0 && !running && <span className="tools-failed">{failed} failed</span>}
+        <span className="chev">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && (
+        <div className="tools-list">
+          {tools.map((tool) => (
+            <ToolRow key={tool.id} item={tool} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Folds runs of consecutive tool calls into one quiet block between the prose. */
 function groupItems(items: Item[]): (Item | Extract<Item, { kind: 'tool' }>[])[] {
   const out: (Item | Extract<Item, { kind: 'tool' }>[])[] = []
@@ -135,13 +160,7 @@ function Conversation({ thread }: { thread: Thread }): React.JSX.Element {
       <div className="conversation-inner">
         {groups.map((entry) => {
           if (Array.isArray(entry)) {
-            return (
-              <div className="tools" key={entry[0].id}>
-                {entry.map((tool) => (
-                  <ToolRow key={tool.id} item={tool} />
-                ))}
-              </div>
-            )
+            return <ToolGroup key={entry[0].id} tools={entry} reveal={entry.some((t) => t.id === focusItem)} />
           }
           if (entry.kind === 'user') {
             return (

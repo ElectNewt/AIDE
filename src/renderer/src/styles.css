@@ -2652,6 +2652,15 @@ body {
 .tools {
   background: none;
 }
+.tools-list {
+  border-top: 1px solid var(--border);
+  padding-left: 12px;
+}
+.tools-failed {
+  flex: none;
+  font-size: 12px;
+  color: var(--danger);
+}
 .working-time {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
