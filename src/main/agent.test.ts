@@ -190,6 +190,25 @@ describe('the Claude Code process of a thread', () => {
     await agents.close(thread.id)
   })
 
+  it('links a pull request the agent opens, and lets it go when the agent closes it', async () => {
+    const { agents, thread, items } = setup()
+    const bash = (id: string, command: string, result: string): void => {
+      processes[0].emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } })
+      processes[0].emit({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, content: result }] } })
+    }
+    agents.send(thread.id, 'ship it')
+    await until(() => texts(items).includes('Done: ship it') && thread.run === 'idle')
+    bash('tool-1', 'gh pr create --repo acme/shop-fork --title Fix', 'https://github.com/acme/shop-fork/pull/1')
+    await until(() => thread.prs.includes('https://github.com/acme/shop-fork/pull/1'))
+    bash('tool-2', 'gh pr create --repo acme/shop --title Fix', 'https://github.com/acme/shop/pull/9')
+    bash('tool-3', 'gh pr close 1 --repo acme/shop-fork', '✓ Closed pull request acme/shop-fork#1 (Fix)')
+    await until(() => !thread.prs.includes('https://github.com/acme/shop-fork/pull/1'))
+    expect(thread.prs).toEqual(['https://github.com/acme/shop/pull/9'])
+    processes[0].answer('Done')
+    await until(() => texts(items).includes('Done') && thread.run === 'idle')
+    await agents.close(thread.id)
+  })
+
   it('starts a first conversation without forking', async () => {
     const { agents, thread, items } = setup()
     thread.sessionId = undefined

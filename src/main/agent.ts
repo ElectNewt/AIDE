@@ -26,7 +26,7 @@ import type {
   ThreadRepo,
   UsageLimit
 } from '../shared/types'
-import { findPrUrls, permissionGroup } from '../shared/types'
+import { findPrUrls, permissionGroup, withoutClosedPrs } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as attachments from './attachments'
 import * as git from './git'
@@ -90,6 +90,7 @@ const TERMINAL_ONLY = new Set([
 
 /** Tool calls whose output names the pull request they just opened. */
 const OPENS_PR = /\bgh\s+pr\s+create\b|create_pull_request|create_pr\b/i
+const CLOSES_PR = /\bgh\s+pr\s+close\b/i
 
 /** One turn of a thread's agent: from your message (or Claude Code's own start) to its result. */
 interface Run {
@@ -1466,6 +1467,13 @@ export class AgentManager {
             const opened = findPrUrls(item.result).filter((url) => !thread.prs.includes(url))
             if (opened.length) {
               thread.prs.push(...opened)
+              this.host.touch(thread)
+            }
+          }
+          if (!item.isError && CLOSES_PR.test(String(item.input.command ?? ''))) {
+            const kept = withoutClosedPrs(thread.prs, item.result)
+            if (kept.length !== thread.prs.length) {
+              thread.prs = kept
               this.host.touch(thread)
             }
           }

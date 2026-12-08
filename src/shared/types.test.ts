@@ -22,6 +22,7 @@ import {
   shortenIssueLinks,
   threadName,
   ticketOf,
+  withoutClosedPrs,
   workName
 } from './types'
 
@@ -115,6 +116,12 @@ describe('pull request and issue links', () => {
   it('finds every pull request in a text, each once', () => {
     const text = 'Opened https://github.com/acme/api/pull/91 and https://GITHUB.com/acme/api/pull/91, then https://git.example.com/a/b/pull/2.'
     expect(findPrUrls(text)).toEqual(['https://github.com/acme/api/pull/91', 'https://git.example.com/a/b/pull/2'])
+  })
+  it('lets go of the pull requests that gh says it closed', () => {
+    const prs = ['https://github.com/acme/shop/pull/1', 'https://github.com/acme/shop/pull/12', 'https://git.example.com/acme/api/pull/1']
+    expect(withoutClosedPrs(prs, '✓ Closed pull request Acme/Shop#1 (Fix the cart)')).toEqual(['https://github.com/acme/shop/pull/12', 'https://git.example.com/acme/api/pull/1'])
+    expect(withoutClosedPrs(prs, '! Pull request acme/shop#12 (Fix the cart) is already closed')).toEqual(prs)
+    expect(withoutClosedPrs(prs, 'no pull requests found')).toEqual(prs)
   })
   it('finds a GitHub issue, on github.com or an Enterprise host, and nothing elsewhere', () => {
     expect(findIssue('work on https://github.com/acme/api/issues/61 please')).toEqual({ url: 'https://github.com/acme/api/issues/61', host: 'github.com', owner: 'acme', repo: 'api', number: 61 })
