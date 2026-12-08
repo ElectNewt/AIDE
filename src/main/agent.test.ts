@@ -190,7 +190,7 @@ describe('the Claude Code process of a thread', () => {
     await agents.close(thread.id)
   })
 
-  it('links a pull request the agent opens, and lets it go when the agent closes it', async () => {
+  it('lets go of a pull request the agent closes in the turn that opened it, and keeps one closed later', async () => {
     const { agents, thread, items } = setup()
     const bash = (id: string, command: string, result: string): void => {
       processes[0].emit({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } })
@@ -206,6 +206,13 @@ describe('the Claude Code process of a thread', () => {
     expect(thread.prs).toEqual(['https://github.com/acme/shop/pull/9'])
     processes[0].answer('Done')
     await until(() => texts(items).includes('Done') && thread.run === 'idle')
+
+    agents.send(thread.id, 'close it')
+    await until(() => texts(items).includes('Done: close it') && thread.run === 'idle')
+    bash('tool-4', 'gh pr close 9 --repo acme/shop', '✓ Closed pull request acme/shop#9 (Fix)')
+    processes[0].answer('Closed')
+    await until(() => texts(items).includes('Closed') && thread.run === 'idle')
+    expect(thread.prs).toEqual(['https://github.com/acme/shop/pull/9'])
     await agents.close(thread.id)
   })
 

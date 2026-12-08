@@ -26,7 +26,7 @@ import type {
   ThreadRepo,
   UsageLimit
 } from '../shared/types'
-import { findPrUrls, permissionGroup, withoutClosedPrs } from '../shared/types'
+import { closedPrs, findPrUrls, permissionGroup } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as attachments from './attachments'
 import * as git from './git'
@@ -114,6 +114,7 @@ interface Run {
   /** tool_use id -> transcript item, to attach results. */
   tools: Map<string, Extract<Item, { kind: 'tool' }>>
   errored: boolean
+  openedPrs: string[]
   /** When the context window was last measured during this turn. */
   contextAt: number
 }
@@ -374,6 +375,7 @@ export class AgentManager {
       stream: '',
       tools: new Map(),
       errored: false,
+      openedPrs: [],
       contextAt: 0
     }
   }
@@ -1467,13 +1469,14 @@ export class AgentManager {
             const opened = findPrUrls(item.result).filter((url) => !thread.prs.includes(url))
             if (opened.length) {
               thread.prs.push(...opened)
+              run.openedPrs.push(...opened)
               this.host.touch(thread)
             }
           }
           if (!item.isError && CLOSES_PR.test(String(item.input.command ?? ''))) {
-            const kept = withoutClosedPrs(thread.prs, item.result)
-            if (kept.length !== thread.prs.length) {
-              thread.prs = kept
+            const undone = closedPrs(run.openedPrs, item.result)
+            if (undone.length) {
+              thread.prs = thread.prs.filter((url) => !undone.includes(url))
               this.host.touch(thread)
             }
           }

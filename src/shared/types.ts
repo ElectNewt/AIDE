@@ -1054,16 +1054,13 @@ export function findPrUrls(text: string): string[] {
   return [...found]
 }
 
-export function withoutClosedPrs(prs: string[], output: string): string[] {
+export function closedPrs(prs: string[], output: string): string[] {
   const closed = [...output.matchAll(/\bClosed pull request ([\w.-]+)\/([\w.-]+)#(\d+)/g)].map(([, owner, repo, number]) =>
     `${owner}/${repo}/pull/${number}`.toLowerCase()
   )
-  if (!closed.length) {
-    return prs
-  }
   return prs.filter((url) => {
     const ref = parsePrUrl(url)
-    return !ref || !closed.includes(`${ref.owner}/${ref.repo}/pull/${ref.number}`.toLowerCase())
+    return ref !== undefined && closed.includes(`${ref.owner}/${ref.repo}/pull/${ref.number}`.toLowerCase())
   })
 }
 

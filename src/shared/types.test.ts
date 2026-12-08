@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PlacedPiece, Plugin, PluginKind, PluginPiece, PluginPlace, Project, Settings, Thread } from './types'
 import {
   asTicketKey,
+  closedPrs,
   findIssue,
   findPrUrls,
   findTicketKey,
@@ -22,7 +23,6 @@ import {
   shortenIssueLinks,
   threadName,
   ticketOf,
-  withoutClosedPrs,
   workName
 } from './types'
 
@@ -117,11 +117,12 @@ describe('pull request and issue links', () => {
     const text = 'Opened https://github.com/acme/api/pull/91 and https://GITHUB.com/acme/api/pull/91, then https://git.example.com/a/b/pull/2.'
     expect(findPrUrls(text)).toEqual(['https://github.com/acme/api/pull/91', 'https://git.example.com/a/b/pull/2'])
   })
-  it('lets go of the pull requests that gh says it closed', () => {
+  it('finds the pull requests that gh says it closed', () => {
     const prs = ['https://github.com/acme/shop/pull/1', 'https://github.com/acme/shop/pull/12', 'https://git.example.com/acme/api/pull/1']
-    expect(withoutClosedPrs(prs, '✓ Closed pull request Acme/Shop#1 (Fix the cart)')).toEqual(['https://github.com/acme/shop/pull/12', 'https://git.example.com/acme/api/pull/1'])
-    expect(withoutClosedPrs(prs, '! Pull request acme/shop#12 (Fix the cart) is already closed')).toEqual(prs)
-    expect(withoutClosedPrs(prs, 'no pull requests found')).toEqual(prs)
+    expect(closedPrs(prs, '✓ Closed pull request Acme/Shop#1 (Fix the cart)')).toEqual(['https://github.com/acme/shop/pull/1'])
+    expect(closedPrs(prs, '! Pull request acme/shop#12 (Fix the cart) is already closed')).toEqual([])
+    expect(closedPrs(prs, 'X Pull request acme/shop#12 (Fix the cart) can\'t be closed because it was already merged')).toEqual([])
+    expect(closedPrs(prs, 'no pull requests found')).toEqual([])
   })
   it('finds a GitHub issue, on github.com or an Enterprise host, and nothing elsewhere', () => {
     expect(findIssue('work on https://github.com/acme/api/issues/61 please')).toEqual({ url: 'https://github.com/acme/api/issues/61', host: 'github.com', owner: 'acme', repo: 'api', number: 61 })
