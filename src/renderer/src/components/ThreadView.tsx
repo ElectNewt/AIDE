@@ -481,7 +481,7 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
     const el = ref.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 220) + 'px'
+    el.style.height = Math.min(el.scrollHeight, Math.max(220, Math.round(window.innerHeight * 0.4))) + 'px'
   }, [text])
 
   const send = (): void => {
