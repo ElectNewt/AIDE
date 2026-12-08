@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Thread } from '../../shared/types'
-import { ago, bucketOf, duration, elapsed, filterMcp, mcpCommand, resetsIn, statusLabel, tokens, usageLevel } from './util'
+import { ago, bucketOf, countdown, duration, elapsed, filterMcp, mcpCommand, resetsIn, statusLabel, tokens, usageLevel } from './util'
 
 const thread = (more: Partial<Thread>): Thread => ({ state: 'open', run: 'idle', unread: false, ...more }) as Thread
 
@@ -41,6 +41,15 @@ describe('times and amounts as you read them', () => {
     expect(elapsed(42_000)).toBe('42s')
     expect(elapsed(80_000)).toBe('1m 20s')
     expect(elapsed(3_725_000)).toBe('1h 02m')
+  })
+  it('counts down in seconds only for the last minute', () => {
+    expect(countdown(42_000)).toBe('42s')
+    expect(countdown(59_400)).toBe('1m')
+    expect(countdown(60_001)).toBe('2m')
+    expect(countdown(39 * 60_000 + 1_000)).toBe('40m')
+    expect(countdown(3_600_000)).toBe('1h')
+    expect(countdown(3_725_000)).toBe('1h 3m')
+    expect(countdown(-5)).toBe('0s')
   })
   it('says when a limit starts again', () => {
     expect(resetsIn(now - 1, now)).toBe('now')

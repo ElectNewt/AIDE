@@ -193,6 +193,14 @@ export function elapsed(ms: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
 }
 
+export function countdown(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.ceil(s / 60)
+  if (m < 60) return `${m}m`
+  return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`
+}
+
 /** A model id as people say it: "claude-opus-5-5" is "Opus 5.5". */
 export function modelName(models: ModelOption[], id: string): string {
   if (!id) return ''

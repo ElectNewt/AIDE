@@ -43,12 +43,12 @@ function UpdateNote(): React.JSX.Element | null {
 }
 
 /** Re-renders once a minute so relative times stay honest. */
-export function useNow(): number {
+export function useNow(every = 60_000): number {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    const timer = setInterval(() => setNow(Date.now()), every)
     return () => clearInterval(timer)
-  }, [])
+  }, [every])
   return now
 }
 

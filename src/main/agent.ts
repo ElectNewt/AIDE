@@ -26,7 +26,7 @@ import type {
   ThreadRepo,
   UsageLimit
 } from '../shared/types'
-import { closedPrs, findPrUrls, permissionGroup } from '../shared/types'
+import { closedPrs, findPrUrls, permissionGroup, promptCacheAfter, type CacheUsage } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as attachments from './attachments'
 import * as git from './git'
@@ -1351,6 +1351,7 @@ export class AgentManager {
           break
         }
         if (message.subtype !== 'init') break
+        if (thread.sessionId !== message.session_id) thread.promptCache = undefined
         thread.sessionId = message.session_id
         thread.activeModel = message.model
         // Every turn says what it is billed to; a key that appears in the environment shows at once.
@@ -1389,6 +1390,13 @@ export class AgentManager {
         }[]
         const top = !message.parent_tool_use_id
         let changed = false
+        if (top) {
+          const cache = promptCacheAfter(message.message.usage as CacheUsage | undefined, Date.now(), thread.promptCache)
+          if (cache !== thread.promptCache) {
+            thread.promptCache = cache
+            changed = true
+          }
+        }
         for (const block of blocks) {
           if (block.type === 'text' && block.text?.trim() && top) {
             run.stream = ''

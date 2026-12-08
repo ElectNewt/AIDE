@@ -3447,6 +3447,19 @@ body.dragging-piece webview {
 .context-line.usage-over b {
   color: var(--danger);
 }
+.cache-live .ring-fill {
+  stroke: var(--ok);
+}
+.cache-ending .ring-fill {
+  stroke: var(--needs);
+}
+.cache-ending b {
+  color: var(--needs);
+}
+.cache-cold {
+  color: var(--danger);
+  font-weight: 600;
+}
 .usage-list {
   display: flex;
   flex-direction: column;

@@ -222,6 +222,27 @@ export interface ContextUsage {
   at: number
 }
 
+export interface PromptCache {
+  at: number
+  ttl: number
+}
+
+export interface CacheUsage {
+  cache_creation_input_tokens?: number | null
+  cache_read_input_tokens?: number | null
+  cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null
+}
+
+export const CACHE_5M = 5 * 60_000
+export const CACHE_1H = 60 * 60_000
+
+export function promptCacheAfter(usage: CacheUsage | undefined, at: number, previous: PromptCache | undefined): PromptCache | undefined {
+  if (!usage || !(usage.cache_creation_input_tokens || usage.cache_read_input_tokens)) return previous
+  const written = usage.cache_creation
+  const ttl = written?.ephemeral_1h_input_tokens ? CACHE_1H : written?.ephemeral_5m_input_tokens ? CACHE_5M : (previous?.ttl ?? CACHE_5M)
+  return { at, ttl }
+}
+
 /** One of the account's usage windows, such as the 5-hour session or the week. */
 export interface UsageLimit {
   /** session: the 5-hour window. weekly: all models over 7 days. model: one model over 7 days. */
@@ -309,6 +330,7 @@ export interface Thread {
   pending?: PendingRequest
   /** How full this thread's Claude Code session is; read from the session after each step. */
   context?: ContextUsage
+  promptCache?: PromptCache
   /** When the turn that is running began. */
   turnStartedAt?: number
   /** Work the agent left running in the background, such as a build. Live; not kept over a restart. */

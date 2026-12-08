@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FileChange, LinkGroup, LinkItem, PlacedPiece, Skill, Thread, ThreadRepo } from '../../../shared/types'
-import { allowedLabel, pluginNeeds, projectChain } from '../../../shared/types'
+import { allowedLabel, CACHE_1H, pluginNeeds, projectChain } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, filterMcp, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
+import { ago, countdown, filterMcp, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
 import { dragHandle, DropSlot, PluginFrame, PluginNeeds, useDrop, usePieces } from './PluginTabs'
 import type { Place } from './PluginTabs'
@@ -598,7 +598,10 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
 function Session({ thread }: { thread: Thread }): React.JSX.Element {
   const models = useStore((s) => s.models)
   const usage = useStore((s) => s.usage)
-  const now = useNow()
+  const cache = thread.promptCache
+  const cacheEnds = cache ? cache.at + cache.ttl : 0
+  const now = useNow(cacheEnds > Date.now() ? 1000 : 30_000)
+  const cacheLeft = cacheEnds - now
   const [copied, setCopied] = useState(false)
   const [open, toggle] = useFold('session', true)
   const model = modelName(models, thread.activeModel || thread.model || models.find((m) => m.value === 'default')?.resolved || '')
@@ -666,6 +669,30 @@ function Session({ thread }: { thread: Thread }): React.JSX.Element {
                 <span className="muted">{thread.sessionId ? 'Measured on the next turn' : 'Starts with the first message'}</span>
               )}
             </dd>
+            {cache && (
+              <>
+                <dt>Cache</dt>
+                <dd>
+                  {cacheLeft > 0 ? (
+                    <span
+                      className={`context-line cache-${cacheLeft < cache.ttl * 0.2 ? 'ending' : 'live'}`}
+                      title={`Claude keeps this session's prompt for ${cache.ttl >= CACHE_1H ? 'an hour' : '5 minutes'} after each step. A turn sent before it ends reads the context from the cache, which is faster and counts less towards the plan.`}
+                    >
+                      <Ring percent={(cacheLeft / cache.ttl) * 100} />
+                      <b>{countdown(cacheLeft)}</b>
+                      <span className="muted">left of {cache.ttl >= CACHE_1H ? '1h' : '5m'}</span>
+                    </span>
+                  ) : (
+                    <span
+                      className="cache-cold"
+                      title="The next turn sends the whole context again and writes a new cache."
+                    >
+                      Cold
+                    </span>
+                  )}
+                </dd>
+              </>
+            )}
             {thread.costUsd > 0 && (
               <>
                 <dt>Cost</dt>
