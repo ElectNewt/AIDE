@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Project, Repo, Thread } from '../shared/types'
+import { projectChain, projectSubtree, type Project, type Repo, type Thread } from '../shared/types'
 import * as git from './git'
 
 /** Folders that never hold a repository worth offering. */
@@ -18,6 +18,29 @@ export function pathKey(target: string): string {
 export function isInside(target: string, folder: string): boolean {
   const rel = path.relative(pathKey(folder), pathKey(target))
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+export function addFolder(projects: Project[], projectId: string, folder: string): string | null {
+  const key = pathKey(folder)
+  const chain = projectChain(projects, projectId)
+  for (const project of chain) {
+    const existing = project.folders.find((f) => pathKey(f) === key)
+    if (existing) {
+      return existing
+    }
+  }
+  const target = chain.at(-1)
+  if (!target) {
+    return null
+  }
+  const inside = projectSubtree(projects, projectId)
+  for (const project of projects) {
+    if (project !== target && inside.has(project.id)) {
+      project.folders = project.folders.filter((f) => pathKey(f) !== key)
+    }
+  }
+  target.folders.push(folder)
+  return null
 }
 
 const hasGit = (dir: string): boolean => fs.existsSync(path.join(dir, '.git'))

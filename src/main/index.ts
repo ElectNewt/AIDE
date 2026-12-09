@@ -33,7 +33,7 @@ import * as plugins from './plugins'
 import { PLUGIN_STYLE } from './pluginStyle'
 import * as updates from './updates'
 import * as prepare from './prepare'
-import { isInside, pathKey, syncRepos } from './projects'
+import { addFolder, isInside, pathKey, syncRepos } from './projects'
 import { adoptShellPath } from './shellPath'
 import { Store } from './store'
 import { Terminals } from './terminal'
@@ -1246,18 +1246,19 @@ const api: Api = {
 
   async addProjectFolder(projectId) {
     const project = store.project(projectId)
-    if (!project || !win) return
+    if (!project || !win) return null
     const picked = await dialog.showOpenDialog(win, {
       title: `Add a folder to ${project.name}`,
       properties: ['openDirectory']
     })
     const dir = picked.filePaths[0]
-    if (picked.canceled || !dir) return
-    if (store.state.projects.some((p) => p.folders.some((folder) => pathKey(folder) === pathKey(dir)))) return
-    project.folders.push(dir)
+    if (picked.canceled || !dir) return null
+    const existing = addFolder(store.state.projects, project.id, dir)
+    if (existing) return existing
     store.save()
     emitProjects()
     await rescan()
+    return null
   },
 
   async removeProjectFolder(projectId, folder) {

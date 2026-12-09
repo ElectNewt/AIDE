@@ -267,6 +267,16 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
     return out.filter((level) => !level.path.length || level.threads.length > 0 || (level.path.length === 1 && (level.total > 0 || !level.project.auto)))
   })()
   const inherited = chain.slice(0, -1).flatMap((p) => p.folders.map((folder) => ({ folder, from: p.name })))
+  const [pointedAt, setPointedAt] = useState<{ folder: string; at: number } | null>(null)
+  const folderKey = (folder: string): string => (pointedAt?.folder === folder ? `${folder}:${pointedAt.at}` : folder)
+  const folderClass = (folder: string, extra = ''): string =>
+    ['pp-folder', extra, pointedAt?.folder === folder ? 'flash' : ''].filter(Boolean).join(' ')
+  const pickFolder = async (): Promise<void> => {
+    const existing = await attempt(api.addProjectFolder(project.id))
+    if (existing) {
+      setPointedAt({ folder: existing, at: Date.now() })
+    }
+  }
   const repoCount = repos.filter((repo) => chain.some((p) => p.id === repo.projectId) && repo.isGit).length
   const config = project.config ?? {}
   const { openProject, compose, select } = useStore.getState()
@@ -401,13 +411,13 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
           </span>
           <div className="pp-folders">
             {inherited.map((entry) => (
-              <div key={entry.folder} className="pp-folder inherited">
+              <div key={folderKey(entry.folder)} className={folderClass(entry.folder, 'inherited')}>
                 <span className="mono small">{entry.folder}</span>
                 <span className="muted small">from {entry.from}</span>
               </div>
             ))}
             {project.folders.map((folder) => (
-              <div key={folder} className="pp-folder">
+              <div key={folderKey(folder)} className={folderClass(folder)}>
                 <span className="mono small">{folder}</span>
                 <button
                   className="link small"
@@ -420,7 +430,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
             {!inherited.length && !project.folders.length && (
               <p className="muted small">None yet. Threads here need a folder: a repository, or the folder that holds this project's repositories.</p>
             )}
-            <button className="btn small" onClick={() => void attempt(api.addProjectFolder(project.id))}>
+            <button className="btn small" onClick={() => void pickFolder()}>
               Add a folder…
             </button>
           </div>
