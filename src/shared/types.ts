@@ -865,7 +865,7 @@ export interface Api {
   /** Asks for a folder and makes it a project; the repositories in it are found by themselves. */
   addProject(): Promise<Project | null>
   /** Asks for another folder for a project whose repositories are not all in one place. */
-  addProjectFolder(projectId: string): Promise<void>
+  addProjectFolder(projectId: string): Promise<string | null>
   removeProjectFolder(projectId: string, folder: string): Promise<void>
   /** Makes an empty project, at the top or inside another. */
   createProject(input: { name?: string; parentId?: string }): Promise<Project>
