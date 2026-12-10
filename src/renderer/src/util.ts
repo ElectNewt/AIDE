@@ -113,15 +113,20 @@ export function placeLabel(thread: Thread, projects: Project[]): string {
 /**
  * The picker's choices: the names that always run their newest version, as
  * Claude Code reports them for the account. Fixed earlier versions are left
- * out; one a thread already runs on still shows, for that thread. Nothing here
+ * out; one a thread already runs on still shows, for that thread. The model the
+ * default runs shows by its fixed version when no name runs it. Nothing here
  * names a version; until Claude Code has answered for the first time, the four
  * family names stand in.
  */
 export function modelChoices(models: ModelOption[], current: string): ModelOption[] {
-  const known = models.length
+  const known: ModelOption[] = models.length
     ? models
     : ['fable', 'opus', 'sonnet', 'haiku'].map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
-  const list = known.filter((m) => m.value && m.value !== 'default' && (m.value === current || !isFixedVersion(m)))
+  const named = (m: ModelOption): boolean => m.value !== 'default' && !isFixedVersion(m)
+  const defaultModel = known.find((m) => m.value === 'default')?.resolved
+  const defaultOnly = (m: ModelOption): boolean =>
+    m.value === defaultModel && !known.some((other) => named(other) && other.resolved === defaultModel)
+  const list = known.filter((m) => m.value && m.value !== 'default' && (m.value === current || named(m) || defaultOnly(m)))
   if (current && !list.some((m) => m.value === current)) list.push({ value: current, label: current })
   return list
 }
