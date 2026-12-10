@@ -2945,6 +2945,25 @@ button.ticket-row:hover {
 .panel-section > .input + .ticket-row {
   margin-top: 6px;
 }
+button.ticket-row.open {
+  background: var(--hover);
+}
+.ticket-peek {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 2px 0 8px;
+  padding: 0 0 8px 10px;
+  border-left: 2px solid var(--border);
+}
+.ticket-peek .pp-ticket-text {
+  margin-top: 0;
+  align-self: stretch;
+}
+.ticket-peek > p {
+  margin: 0;
+}
 
 .repo-block {
   padding: 8px 10px;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Thread } from '../../shared/types'
-import { ago, bucketOf, countdown, duration, elapsed, filterMcp, mcpCommand, resetsIn, statusLabel, tokens, usageLevel } from './util'
+import { ago, bucketOf, countdown, duration, elapsed, filterMcp, isLongText, mcpCommand, plainError, resetsIn, statusLabel, tokens, usageLevel } from './util'
 
 const thread = (more: Partial<Thread>): Thread => ({ state: 'open', run: 'idle', unread: false, ...more }) as Thread
 
@@ -107,5 +107,23 @@ describe('filtering MCP servers', () => {
   })
   it('finds nothing when nothing matches', () => {
     expect(names('figma')).toEqual([])
+  })
+})
+
+describe('a ticket text that is shown folded at first', () => {
+  it('folds a text with many characters or many lines', () => {
+    expect(isLongText('a'.repeat(501))).toBe(true)
+    expect(isLongText(Array.from({ length: 9 }, () => 'line').join('\n'))).toBe(true)
+  })
+  it('shows a short text in full', () => {
+    expect(isLongText('a'.repeat(500))).toBe(false)
+    expect(isLongText(Array.from({ length: 8 }, () => 'line').join('\n'))).toBe(false)
+  })
+})
+
+describe('an error from main as the person reads it', () => {
+  it('drops the words the IPC bridge puts in front', () => {
+    expect(plainError(new Error("Error invoking remote method 'api': Error: Jira has no issue SHOP-482."))).toBe('Jira has no issue SHOP-482.')
+    expect(plainError('Could not reach Jira.')).toBe('Could not reach Jira.')
   })
 })

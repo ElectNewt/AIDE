@@ -255,3 +255,11 @@ export function filterMcp<T extends { name: string; status: string }>(servers: T
     return words.every((word) => text.includes(word))
   })
 }
+
+export function isLongText(text: string): boolean {
+  return text.length > 500 || text.split('\n').length > 8
+}
+
+export function plainError(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
+}
