@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { Effort, LinkGroup, PermissionMode, Project, ProjectConfig, Thread, TicketPreview } from '../../../shared/types'
 import { EFFORTS, projectChain, projectSubtree, resolveConfig, ticketOf } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, bucketOf, modelName, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
+import { ago, bucketOf, modelName, plainError, repoNames, shownEffort, sortByRecent, statusLabel } from '../util'
+import { TicketText } from './TicketText'
 import { Icon, StateIcon, ThreadKey } from './icons'
 import { PieceSection } from './ContextPanel'
 import { MODES, ModelOptions } from './Pickers'
@@ -54,17 +53,15 @@ function TicketCard({ project }: { project: Project }): React.JSX.Element | null
   const [linking, setLinking] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [read, setRead] = useState<{ key: string; found?: TicketPreview; error?: string } | null>(null)
-  const [all, setAll] = useState(false)
   const key = ticket?.key
 
   useEffect(() => {
-    setAll(false)
     if (!key) return setRead(null)
     let live = true
     setRead((now) => (now?.key === key ? now : null))
     api.readProjectTicket(project.id).then(
       (found) => live && setRead({ key, found: found ?? undefined }),
-      (err: unknown) => live && setRead({ key, error: (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '') })
+      (err: unknown) => live && setRead({ key, error: plainError(err) })
     )
     return () => {
       live = false
@@ -81,7 +78,6 @@ function TicketCard({ project }: { project: Project }): React.JSX.Element | null
 
   if (ticket) {
     const text = read?.found?.description.trim()
-    const long = (text?.length ?? 0) > 500 || (text?.split('\n').length ?? 0) > 8
     return (
       <div className="pp-ticket-card">
         <div className="pp-ticket-top">
@@ -98,18 +94,7 @@ function TicketCard({ project }: { project: Project }): React.JSX.Element | null
         </div>
         {(ticket.title || read?.found?.title) && <div className="pp-ticket-title">{read?.found?.title || ticket.title}</div>}
         {text ? (
-          <>
-            <div className={`prose pp-ticket-text ${long && !all ? 'clipped' : ''}`}>
-              <Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>
-                {text}
-              </Markdown>
-            </div>
-            {long && (
-              <button className="link small" onClick={() => setAll((v) => !v)}>
-                {all ? 'Show less' : 'Show all of it'}
-              </button>
-            )}
-          </>
+          <TicketText key={key} text={text} />
         ) : read?.error ? (
           <p className="muted small">Could not read it just now: {read.error}</p>
         ) : read ? (

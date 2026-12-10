@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FileChange, LinkGroup, LinkItem, PlacedPiece, Skill, Thread, ThreadRepo } from '../../../shared/types'
+import type { FileChange, LinkGroup, LinkItem, PlacedPiece, Skill, Thread, ThreadRepo, TicketPreview } from '../../../shared/types'
 import { allowedLabel, CACHE_1H, pluginNeeds, projectChain } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
-import { ago, countdown, filterMcp, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
+import { ago, countdown, filterMcp, fullTitle, modelName, overlapsFor, plainError, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
 import { dragHandle, DropSlot, PluginFrame, PluginNeeds, useDrop, usePieces } from './PluginTabs'
 import type { Place } from './PluginTabs'
 import { UsageBar, useNow } from './Sidebar'
+import { TicketText } from './TicketText'
 
 const STATUS_MARK: Record<FileChange['status'], string> = {
   added: 'A',
@@ -104,22 +105,60 @@ function useRepoFold(id: string): [boolean, () => void] {
 
 /* ---------- feature: the ticket this thread works on ---------- */
 
-function TicketRow({ item, small }: { item: LinkItem; small?: boolean }): React.JSX.Element {
+function TicketPeek({ item }: { item: LinkItem }): React.JSX.Element {
+  const [read, setRead] = useState<{ found?: TicketPreview; error?: string } | null>(null)
+  useEffect(() => {
+    let live = true
+    setRead(null)
+    api.lookupTicket(item.label).then(
+      (found) => live && setRead({ found }),
+      (err: unknown) => live && setRead({ error: plainError(err) })
+    )
+    return () => {
+      live = false
+    }
+  }, [item.label])
+  const text = read?.found?.description.trim()
   return (
-    <button
-      className={`ticket-row ${small ? 'small' : ''} ${item.state ? `state-${item.state}` : ''}`}
-      title={`Open ${item.label} in the browser`}
-      onClick={() => void attempt(api.openExternal(item.url))}
-    >
-      <span className="ticket-line">
-        {item.kind && item.state && <StateIcon kind={item.kind} state={item.state} />}
-        {small && <span className="link-relation">{item.relation}</span>}
-        <span className="ticket-key">{item.label}</span>
-        {item.status && <span className={`pill ${item.state ? `state-pill state-${item.state}` : ''}`}>{item.status}</span>}
-      </span>
-      <span className="ticket-title">{item.title}</span>
-      {!small && item.meta && <span className="link-meta">{item.meta}</span>}
-    </button>
+    <div className="ticket-peek">
+      {text ? (
+        <TicketText text={text} />
+      ) : read?.error ? (
+        <p className="muted small">Could not read it just now: {read.error}</p>
+      ) : read ? (
+        <p className="muted small">It has no description.</p>
+      ) : (
+        <p className="muted small">Reading it…</p>
+      )}
+      <button className="link small" onClick={() => void attempt(api.openExternal(item.url))}>
+        Open in the browser
+      </button>
+    </div>
+  )
+}
+
+function TicketRow({ item, small }: { item: LinkItem; small?: boolean }): React.JSX.Element {
+  const readable = item.id.startsWith('jira:')
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button
+        className={`ticket-row ${small ? 'small' : ''} ${item.state ? `state-${item.state}` : ''} ${open ? 'open' : ''}`}
+        title={readable ? (open ? 'Fold the ticket away' : `Show ${item.label} here`) : `Open ${item.label} in the browser`}
+        aria-expanded={readable ? open : undefined}
+        onClick={() => (readable ? setOpen((was) => !was) : void attempt(api.openExternal(item.url)))}
+      >
+        <span className="ticket-line">
+          {item.kind && item.state && <StateIcon kind={item.kind} state={item.state} />}
+          {small && <span className="link-relation">{item.relation}</span>}
+          <span className="ticket-key">{item.label}</span>
+          {item.status && <span className={`pill ${item.state ? `state-pill state-${item.state}` : ''}`}>{item.status}</span>}
+        </span>
+        <span className="ticket-title">{item.title}</span>
+        {!small && item.meta && <span className="link-meta">{item.meta}</span>}
+      </button>
+      {open && <TicketPeek item={item} />}
+    </>
   )
 }
 
@@ -191,7 +230,7 @@ function Feature({ thread, groups, loaded }: { thread: Thread; groups: LinkGroup
           )}
           {issue && <TicketRow item={issue} />}
           {ticket ? (
-            <TicketRow item={ticket} />
+            <TicketRow key={ticket.id} item={ticket} />
           ) : thread.ticket ? (
             <div className="ticket-row plain">
               <span className="ticket-line">
