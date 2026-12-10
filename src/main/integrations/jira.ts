@@ -1,4 +1,5 @@
 import type { LinkItem, LinkState, TicketPreview, TicketRef, Tone } from '../../shared/types'
+import { jiraToMarkdown } from './jiraMarkup'
 import { getJson, HttpError, type Integration, type IntegrationContext } from './types'
 
 interface JiraStatus {
@@ -108,7 +109,7 @@ export const jira: Integration = {
     return {
       key: issue.key,
       title: issue.fields?.summary ?? '',
-      description: (issue.fields?.description ?? '').slice(0, 6000),
+      description: jiraToMarkdown(issue.fields?.description ?? '').slice(0, 6000),
       status: issue.fields?.status?.name,
       state: stateOf(issue.fields?.status).state,
       url: `${baseUrl(ctx)}/browse/${issue.key}`
