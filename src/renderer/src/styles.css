@@ -3328,10 +3328,59 @@ body.dragging-piece webview {
 }
 .pr-row {
   display: flex;
+  flex-direction: column;
+  margin: 2px -4px 0;
+  border-radius: 6px;
+  color: var(--text);
+}
+.pr-row.open {
+  background: var(--hover);
+  padding-bottom: 4px;
+}
+.pr-line {
+  display: flex;
   align-items: flex-start;
   gap: 2px;
-  margin: 2px -4px 0;
+}
+.pr-line > .icon-btn {
+  margin-top: 3px;
+}
+.pr-row.open .pr-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--text);
+}
+.pr-body {
+  padding: 0 4px 0 19px;
+}
+.repo-block .pr-body .files {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: none;
+}
+.pr-author {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.pr-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0;
+}
+.pr-loading .spinner {
+  width: 10px;
+  height: 10px;
+}
+.files-head {
+  margin: 6px 0 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.repo-block .files-head + .files {
+  margin-top: 2px;
+  padding-top: 0;
+  border-top: none;
 }
 .pr-main {
   flex: 1;

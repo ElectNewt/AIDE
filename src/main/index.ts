@@ -1715,6 +1715,11 @@ const api: Api = {
     refreshLinksSoon(thread, 50)
   },
 
+  async getPrDetails(threadId, url) {
+    const thread = requireThread(threadId)
+    return github.prDetails(url, integrationContext(thread.projectId))
+  },
+
   async refreshSession(threadId) {
     return agents.refreshSession(requireThread(threadId))
   },
