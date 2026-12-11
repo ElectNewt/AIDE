@@ -365,6 +365,23 @@ export interface FileChange {
   removed?: number
 }
 
+export interface PrFile {
+  path: string
+  status: FileChange['status']
+  added: number
+  removed: number
+  url: string
+}
+
+export interface PrDetails {
+  title: string
+  base: string
+  head: string
+  author?: string
+  files: PrFile[]
+  changedFiles: number
+}
+
 /* ---------- integrations ---------- */
 
 export type Tone = 'neutral' | 'progress' | 'done' | 'warn' | 'danger'
@@ -917,6 +934,7 @@ export interface Api {
   getLinks(threadId: string, fresh?: boolean): Promise<LinkGroup[]>
   /** Attaches a pull request to the thread by its URL, or detaches one you attached. */
   linkPr(threadId: string, url: string, linked: boolean): Promise<void>
+  getPrDetails(threadId: string, url: string): Promise<PrDetails>
   /** Reads the thread's skills and MCP servers from Claude Code without spending a turn. */
   refreshSession(threadId: string): Promise<Skill[]>
   /** Runs the sign-in of an MCP server in your browser and waits for it to finish. */
@@ -1074,6 +1092,32 @@ export function findPrUrls(text: string): string[] {
     found.add(`https://${match[1].toLowerCase()}/${match[2]}/${match[3]}/pull/${match[4]}`)
   }
   return [...found]
+}
+
+const PR_STATE_ORDER: LinkState[] = ['open', 'draft', 'merged', 'closed']
+
+export function orderPrs(items: LinkItem[]): LinkItem[] {
+  const rank = (item: LinkItem): number => {
+    const at = item.state ? PR_STATE_ORDER.indexOf(item.state) : -1
+    return at === -1 ? PR_STATE_ORDER.length : at
+  }
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index)
+    .map(({ item }) => item)
+}
+
+export function prFileStatus(githubStatus: string): FileChange['status'] {
+  if (githubStatus === 'added') {
+    return 'added'
+  }
+  if (githubStatus === 'removed') {
+    return 'deleted'
+  }
+  if (githubStatus === 'renamed') {
+    return 'renamed'
+  }
+  return 'modified'
 }
 
 export function closedPrs(prs: string[], output: string): string[] {
