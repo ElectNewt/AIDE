@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
-import type { GithubAuth, LinkFact, LinkItem, LinkState, Thread, Tone } from '../../shared/types'
-import { parsePrUrl } from '../../shared/types'
+import { createHash } from 'node:crypto'
+import type { GithubAuth, LinkFact, LinkItem, LinkState, PrDetails, Thread, Tone } from '../../shared/types'
+import { parsePrUrl, prFileStatus } from '../../shared/types'
 import * as git from '../git'
 import { getJson, HttpError, sendJson, type Integration, type IntegrationContext } from './types'
 
@@ -374,6 +375,62 @@ export const github: Integration = {
       items: [...byUrl.values()],
       error: errors.length ? [...new Set(errors)].join(' ') : undefined
     }
+  }
+}
+
+export function prFileUrl(prUrl: string, path: string): string {
+  return `${prUrl}/files#diff-${createHash('sha256').update(path).digest('hex')}`
+}
+
+interface PrFileJson {
+  filename: string
+  status: string
+  additions: number
+  deletions: number
+}
+
+const PR_FILES_SHOWN = 100
+
+const detailsCache = new Map<string, { at: number; details: PrDetails }>()
+
+export async function prDetails(url: string, ctx: IntegrationContext): Promise<PrDetails> {
+  const ref = parsePrUrl(url)
+  if (!ref || !isGithubHost(ref.host)) {
+    throw new Error('That is not a GitHub pull request.')
+  }
+  if (!ctx.settings.github.enabled) {
+    throw new Error('GitHub is switched off for this work.')
+  }
+  const cached = detailsCache.get(url)
+  if (cached && Date.now() - cached.at < 30_000) {
+    return cached.details
+  }
+  const slug = `${ref.owner}/${ref.repo}`
+  const token = await tokenFor(ref.host, ctx)
+  const at = `${apiBase(ref.host)}/repos/${slug}/pulls/${ref.number}`
+  try {
+    const [pr, files] = await Promise.all([
+      getJson<PullRequest & { base?: { ref?: string }; changed_files?: number }>(at, headers(token)),
+      getJson<PrFileJson[]>(`${at}/files?per_page=${PR_FILES_SHOWN}`, headers(token))
+    ])
+    const details: PrDetails = {
+      title: pr.title,
+      base: pr.base?.ref ?? '',
+      head: pr.head?.ref ?? '',
+      author: pr.user?.login,
+      files: files.map((file) => ({
+        path: file.filename,
+        status: prFileStatus(file.status),
+        added: file.additions,
+        removed: file.deletions,
+        url: prFileUrl(pr.html_url, file.filename)
+      })),
+      changedFiles: pr.changed_files ?? files.length
+    }
+    detailsCache.set(url, { at: Date.now(), details })
+    return details
+  } catch (err) {
+    throw new Error(explain(err, `${slug}#${ref.number}`, ref.host, Boolean(token)))
   }
 }
 

@@ -501,12 +501,16 @@ export const useStore = create<UiState>((set, get) => ({
 }))
 
 /** Runs an API call and surfaces a failure in the UI instead of losing it. */
+export function errorText(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err)
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
 export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
   try {
     return await work
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    useStore.getState().setError(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    useStore.getState().setError(errorText(err))
     return undefined
   }
 }

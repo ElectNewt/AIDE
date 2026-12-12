@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FileChange, LinkGroup, LinkItem, PlacedPiece, Skill, Thread, ThreadRepo } from '../../../shared/types'
-import { allowedLabel, CACHE_1H, pluginNeeds, projectChain } from '../../../shared/types'
-import { api, attempt, useStore } from '../store'
+import type { FileChange, LinkGroup, LinkItem, PlacedPiece, PrDetails, Skill, Thread, ThreadRepo } from '../../../shared/types'
+import { allowedLabel, CACHE_1H, orderPrs, pluginNeeds, projectChain } from '../../../shared/types'
+import { api, attempt, errorText, useStore } from '../store'
 import { ago, countdown, filterMcp, fullTitle, modelName, overlapsFor, shownEffort, tokens, usageLevel } from '../util'
 import { Icon, Ring, StateIcon } from './icons'
 import { dragHandle, DropSlot, PluginFrame, PluginNeeds, useDrop, usePieces } from './PluginTabs'
@@ -80,26 +80,31 @@ function Head({
 
 // Not under "aide.fold.", where the sections keep theirs.
 const FOLDED_REPOS = 'aide.folded.repos'
-const foldedRepos = (): string[] => {
+const OPEN_PRS = 'aide.open.prs'
+const savedIds = (key: string): string[] => {
   try {
-    const saved = JSON.parse(localStorage.getItem(FOLDED_REPOS) ?? '[]') as unknown
+    const saved = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown
     return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
   } catch {
     return []
   }
 }
 
-/** Whether you folded one repository of one thread down to its name; remembered across restarts. */
-function useRepoFold(id: string): [boolean, () => void] {
+function useSavedId(key: string, id: string): [boolean, () => void] {
   const [, redraw] = useState(0)
-  const folded = foldedRepos().includes(id)
+  const saved = savedIds(key).includes(id)
   const toggle = (): void => {
-    const rest = foldedRepos().filter((other) => other !== id)
+    const rest = savedIds(key).filter((other) => other !== id)
     // The newest few hundred are plenty; threads that are long gone drop off the front.
-    localStorage.setItem(FOLDED_REPOS, JSON.stringify((folded ? rest : [...rest, id]).slice(-400)))
+    localStorage.setItem(key, JSON.stringify((saved ? rest : [...rest, id]).slice(-400)))
     redraw((n) => n + 1)
   }
-  return [folded, toggle]
+  return [saved, toggle]
+}
+
+/** Whether you folded one repository of one thread down to its name; remembered across restarts. */
+function useRepoFold(id: string): [boolean, () => void] {
+  return useSavedId(FOLDED_REPOS, id)
 }
 
 /* ---------- feature: the ticket this thread works on ---------- */
@@ -282,26 +287,96 @@ export function PieceSection({
 
 /* ---------- projects: each repository with its branch, pull request and changed files ---------- */
 
-function PrRow({ item, onDetach }: { item: LinkItem; onDetach?: () => void }): React.JSX.Element {
+function PrRow({ thread, item, onDetach }: { thread: Thread; item: LinkItem; onDetach?: () => void }): React.JSX.Element {
+  const [open, toggle] = useSavedId(OPEN_PRS, `${thread.id}:${item.url}`)
+  const [details, setDetails] = useState<PrDetails | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    let current = true
+    setError(null)
+    api.getPrDetails(thread.id, item.url).then(
+      (found) => current && setDetails(found),
+      (err: unknown) => current && setError(errorText(err))
+    )
+    return () => {
+      current = false
+    }
+  }, [open, thread.id, item.url, item.headSha])
+
+  const openInBrowser = (url: string): void => void attempt(api.openExternal(url))
+  const hidden = details ? details.changedFiles - details.files.length : 0
   return (
-    <div className={`pr-row ${item.state ? `state-${item.state}` : ''}`}>
-      <button className="pr-main" title={`Open ${item.label} in the browser`} onClick={() => void attempt(api.openExternal(item.url))}>
-        <span className="ticket-line">
-          {item.kind && item.state && <StateIcon kind={item.kind} state={item.state} />}
-          <span className="ticket-key">{item.label}</span>
-          {item.status && <span className={`pill ${item.state ? `state-pill state-${item.state}` : ''}`}>{item.status}</span>}
-          {item.facts?.map((fact) => (
-            <span key={fact.label} className={`fact tone-${fact.tone}`}>
-              {fact.label}
-            </span>
-          ))}
-        </span>
-        <span className="pr-title">{item.title}</span>
-      </button>
-      {onDetach && (
-        <button className="icon-btn tiny" title="Detach from this thread" onClick={onDetach}>
-          <Icon name="close" size={12} />
+    <div className={`pr-row ${open ? 'open' : ''} ${item.state ? `state-${item.state}` : ''}`}>
+      <div className="pr-line">
+        <button
+          className="pr-main"
+          aria-expanded={open}
+          title={open ? `Fold ${item.label}` : `Show the branch and files of ${item.label}`}
+          onClick={toggle}
+        >
+          <span className="ticket-line">
+            <span className="chev">{open ? '▾' : '▸'}</span>
+            {item.kind && item.state && <StateIcon kind={item.kind} state={item.state} />}
+            <span className="ticket-key">{item.label}</span>
+            {item.status && <span className={`pill ${item.state ? `state-pill state-${item.state}` : ''}`}>{item.status}</span>}
+            {item.facts?.map((fact) => (
+              <span key={fact.label} className={`fact tone-${fact.tone}`}>
+                {fact.label}
+              </span>
+            ))}
+          </span>
+          <span className="pr-title">{item.title}</span>
         </button>
+        <button className="icon-btn tiny" title={`Open ${item.label} in the browser`} onClick={() => openInBrowser(item.url)}>
+          <Icon name="external" size={12} />
+        </button>
+        {onDetach && (
+          <button className="icon-btn tiny" title="Detach from this thread" onClick={onDetach}>
+            <Icon name="close" size={12} />
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="pr-body">
+          {error && <p className="link-error">{error}</p>}
+          {!error && !details && (
+            <p className="muted small pr-loading">
+              <span className="spinner" /> Reading the pull request
+            </p>
+          )}
+          {details && (
+            <>
+              <div className="repo-branch" title={`${details.head} into ${details.base}`}>
+                <Icon name="branch" size={13} />
+                <span className="mono">{details.head}</span>
+                <span className="muted">→</span>
+                <span className="mono">{details.base}</span>
+                {details.author && <span className="muted pr-author">{details.author}</span>}
+              </div>
+              <FileRows
+                rows={details.files.map((file) => ({
+                  key: file.path,
+                  path: file.path,
+                  status: file.status,
+                  added: file.added,
+                  removed: file.removed,
+                  title: `${file.path}. Opens its diff on GitHub`,
+                  onClick: () => openInBrowser(file.url)
+                }))}
+              />
+              {details.files.length === 0 && <p className="muted small repo-empty">No files changed.</p>}
+              {hidden > 0 && (
+                <button className="link small files-more" onClick={() => openInBrowser(`${item.url}/files`)}>
+                  {hidden} more on GitHub
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
     </div>
   )
@@ -310,36 +385,60 @@ function PrRow({ item, onDetach }: { item: LinkItem; onDetach?: () => void }): R
 /** A list longer than this shows its first files and a line to show the rest. */
 const MANY_FILES = 12
 
-function FileList({ changes }: { changes: FileChange[] }): React.JSX.Element {
-  const openFile = useStore((s) => s.openFile)
+interface FileRow {
+  key: string
+  path: string
+  status: FileChange['status']
+  added?: number
+  removed?: number
+  title: string
+  on?: boolean
+  onClick: () => void
+}
+
+function FileRows({ rows }: { rows: FileRow[] }): React.JSX.Element {
   const [all, setAll] = useState(false)
   // Not worth hiding two files behind a click.
-  const long = changes.length > MANY_FILES + 2
-  const shown = long && !all ? changes.slice(0, MANY_FILES) : changes
+  const long = rows.length > MANY_FILES + 2
+  const shown = long && !all ? rows.slice(0, MANY_FILES) : rows
   return (
     <ul className="files">
-      {shown.map((change) => (
-        <li key={change.repoId + change.path}>
-          <button
-            className={`file ${openFile?.repoId === change.repoId && openFile.path === change.path ? 'on' : ''}`}
-            title={change.path}
-            onClick={() => useStore.getState().setOpenFile({ repoId: change.repoId, path: change.path })}
-          >
-            <span className={`file-mark mark-${change.status}`}>{STATUS_MARK[change.status]}</span>
-            <span className="file-path">{change.path}</span>
-            {change.added !== undefined && <span className="add">+{change.added}</span>}
-            {change.removed !== undefined && <span className="del">−{change.removed}</span>}
+      {shown.map((row) => (
+        <li key={row.key}>
+          <button className={`file ${row.on ? 'on' : ''}`} title={row.title} onClick={row.onClick}>
+            <span className={`file-mark mark-${row.status}`}>{STATUS_MARK[row.status]}</span>
+            <span className="file-path">{row.path}</span>
+            {row.added !== undefined && <span className="add">+{row.added}</span>}
+            {row.removed !== undefined && <span className="del">−{row.removed}</span>}
           </button>
         </li>
       ))}
       {long && (
         <li>
           <button className="link small files-more" onClick={() => setAll((v) => !v)}>
-            {all ? 'Show fewer' : `Show ${changes.length - shown.length} more`}
+            {all ? 'Show fewer' : `Show ${rows.length - shown.length} more`}
           </button>
         </li>
       )}
     </ul>
+  )
+}
+
+function FileList({ changes }: { changes: FileChange[] }): React.JSX.Element {
+  const openFile = useStore((s) => s.openFile)
+  return (
+    <FileRows
+      rows={changes.map((change) => ({
+        key: change.repoId + change.path,
+        path: change.path,
+        status: change.status,
+        added: change.added,
+        removed: change.removed,
+        title: change.path,
+        on: openFile?.repoId === change.repoId && openFile.path === change.path,
+        onClick: () => useStore.getState().setOpenFile({ repoId: change.repoId, path: change.path })
+      }))}
+    />
   )
 }
 
@@ -420,10 +519,12 @@ function RepoBlock({
           {prs.map((item) => (
             <PrRow
               key={item.id}
+              thread={thread}
               item={item}
               onDetach={item.removable ? () => void attempt(api.linkPr(thread.id, item.url, false)) : undefined}
             />
           ))}
+          {prs.length > 0 && changes && changes.length > 0 && <p className="muted small files-head">In this worktree</p>}
           {changes && changes.length > 0 ? <FileList changes={changes} /> : <p className="muted small repo-empty">{changes ? 'No changes yet.' : ''}</p>}
         </>
       )}
@@ -461,8 +562,9 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
   }, [thread.id, thread.updatedAt, filesKey, thread.repos.length, tick])
 
   const pulls = groups.find((g) => g.integration === 'github')
-  const mine = (repo: ThreadRepo): LinkItem[] => (pulls?.items ?? []).filter((item) => item.repoId === repo.repoId)
-  const elsewhere = (pulls?.items ?? []).filter((item) => !thread.repos.some((repo) => repo.repoId === item.repoId))
+  const allPulls = orderPrs(pulls?.items ?? [])
+  const mine = (repo: ThreadRepo): LinkItem[] => allPulls.filter((item) => item.repoId === repo.repoId)
+  const elsewhere = allPulls.filter((item) => !thread.repos.some((repo) => repo.repoId === item.repoId))
 
   const attach = async (): Promise<void> => {
     if (!attaching?.trim()) return setAttaching(null)
@@ -546,6 +648,7 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
           {elsewhere.map((item) => (
             <PrRow
               key={item.id}
+              thread={thread}
               item={item}
               onDetach={item.removable ? () => void attempt(api.linkPr(thread.id, item.url, false)) : undefined}
             />
