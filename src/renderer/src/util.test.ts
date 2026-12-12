@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Thread } from '../../shared/types'
-import { ago, bucketOf, countdown, duration, elapsed, filterMcp, mcpCommand, resetsIn, statusLabel, tokens, usageLevel } from './util'
+import type { ModelOption, Thread } from '../../shared/types'
+import { ago, bucketOf, countdown, duration, elapsed, filterMcp, mcpCommand, modelChoices, resetsIn, statusLabel, tokens, usageLevel } from './util'
 
 const thread = (more: Partial<Thread>): Thread => ({ state: 'open', run: 'idle', unread: false, ...more }) as Thread
 
@@ -107,5 +107,37 @@ describe('filtering MCP servers', () => {
   })
   it('finds nothing when nothing matches', () => {
     expect(names('figma')).toEqual([])
+  })
+})
+
+describe('the models to choose from', () => {
+  const reported: ModelOption[] = [
+    { value: 'default', label: 'Default (recommended)', resolved: 'claude-fable-5-2' },
+    { value: 'opus', label: 'Opus 5.5', resolved: 'claude-opus-5-5' },
+    { value: 'claude-opus-5', label: 'Opus 5', resolved: 'claude-opus-5' },
+    { value: 'sonnet', label: 'Sonnet 5.5', resolved: 'claude-sonnet-5-5' },
+    { value: 'claude-fable-5-2', label: 'Fable 5.2', resolved: 'claude-fable-5-2' },
+    { value: 'claude-fable-5-1', label: 'Fable 5.1', resolved: 'claude-fable-5-1' },
+    { value: 'haiku', label: 'Haiku 5.5', resolved: 'claude-haiku-5-5' }
+  ]
+  const values = (current = ''): string[] => modelChoices(reported, current).map((m) => m.value)
+
+  it('lists the names that run the newest version, and no older fixed versions', () => {
+    expect(values()).toEqual(expect.arrayContaining(['opus', 'sonnet', 'haiku']))
+    expect(values()).not.toContain('claude-opus-5')
+    expect(values()).not.toContain('claude-fable-5-1')
+    expect(values()).not.toContain('default')
+  })
+  it('lists the model the default runs when no name runs it', () => {
+    expect(values()).toContain('claude-fable-5-2')
+  })
+  it('does not list the model the default runs twice when a name runs it', () => {
+    const withAlias = [...reported, { value: 'fable', label: 'Fable', resolved: 'claude-fable-5-2' }]
+    const listed = modelChoices(withAlias, '').map((m) => m.value)
+    expect(listed).toContain('fable')
+    expect(listed).not.toContain('claude-fable-5-2')
+  })
+  it('keeps the fixed version a thread already runs on', () => {
+    expect(values('claude-opus-5')).toContain('claude-opus-5')
   })
 })
