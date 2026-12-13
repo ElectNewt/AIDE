@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { PlacedPiece, Plugin, PluginKind, PluginPiece, PluginPlace, Project, Settings, Thread } from './types'
+import type { LinkItem, PlacedPiece, Plugin, PluginKind, PluginPiece, PluginPlace, Project, Settings, Thread } from './types'
 import {
   asTicketKey,
   closedPrs,
@@ -11,12 +11,14 @@ import {
   landsAfter,
   movedLayout,
   namedIn,
+  orderPrs,
   parsePrUrl,
   pieceAddress,
   piecesFor,
   pluginNeeds,
   pluginUrl,
   pluginsFor,
+  prFileStatus,
   projectChain,
   projectSubtree,
   resolveConfig,
@@ -128,6 +130,18 @@ describe('pull request and issue links', () => {
     expect(findIssue('work on https://github.com/acme/api/issues/61 please')).toEqual({ url: 'https://github.com/acme/api/issues/61', host: 'github.com', owner: 'acme', repo: 'api', number: 61 })
     expect(findIssue('https://github.acme.dev/team/web/issues/7')?.host).toBe('github.acme.dev')
     expect(findIssue('https://gitlab.com/acme/api/issues/61')).toBeUndefined()
+  })
+  it('lists open pull requests first, then drafts, merged and closed ones, each group in its first order', () => {
+    const pr = (label: string, state?: LinkItem['state']): LinkItem => ({ id: label, relation: 'Pull request', label, title: label, url: label, state })
+    const ordered = orderPrs([pr('shop#3', 'merged'), pr('shop#4', 'open'), pr('shop#5', 'closed'), pr('shop#6'), pr('shop#7', 'draft'), pr('shop#8', 'open')])
+    expect(ordered.map((item) => item.label)).toEqual(['shop#4', 'shop#8', 'shop#7', 'shop#3', 'shop#5', 'shop#6'])
+  })
+  it('reads the state GitHub gives a file of a pull request', () => {
+    expect(prFileStatus('added')).toBe('added')
+    expect(prFileStatus('removed')).toBe('deleted')
+    expect(prFileStatus('renamed')).toBe('renamed')
+    expect(prFileStatus('modified')).toBe('modified')
+    expect(prFileStatus('changed')).toBe('modified')
   })
   it('cuts an issue link down to its number', () => {
     expect(shortenIssueLinks('work on https://github.com/acme/api/issues/61 and https://github.com/acme/web/issues/9')).toBe('work on #61 and #9')
