@@ -55,6 +55,7 @@ The projects, tickets, pull requests and plugin data in the pictures below are m
 - **Everything links itself.** A ticket key in your message or in the branch name links the ticket, its
   parent and the pull requests of the thread's branches, and they are kept up to date while the app is
   open. A thread on a ticket is named by it everywhere: `SHOP-482 Fix stale cache`. Links are refreshed: the thread you are looking at every minute, the others every few minutes.
+  A click on the ticket or its parent in the side panel shows its description there; a second click folds it away.
   A ticket that comes up later in the conversation ("now work on SHOP-482") is linked by the agent itself,
   with AIDE's `link_ticket` tool: the thread's branches then take the key in their name, as long as they
   are not on origin yet. A base branch set for a project starts new checkouts from origin's newer copy of
