@@ -43,6 +43,35 @@ export function addFolder(projects: Project[], projectId: string, folder: string
   return null
 }
 
+export function removeProject(state: { projects: Project[]; repos: Repo[]; threads: Thread[] }, id: string): void {
+  const project = state.projects.find((p) => p.id === id)
+  if (!project) {
+    return
+  }
+  const active = state.threads.filter((t) => t.state !== 'done')
+  if (active.some((t) => t.projectId === id)) {
+    throw new Error('This project still has threads. Move or delete them first.')
+  }
+  if (active.some((t) => t.repos.some((r) => r.projectId === id))) {
+    throw new Error("Threads in other projects still work in this project's repositories.")
+  }
+  const parentId = project.parentId && state.projects.some((p) => p.id === project.parentId) ? project.parentId : undefined
+  for (const thread of state.threads) {
+    if (thread.projectId === id && parentId) {
+      thread.projectId = parentId
+      thread.projectIds = [parentId, ...thread.projectIds]
+    }
+    thread.projectIds = [...new Set(thread.projectIds.filter((p) => p !== id))]
+  }
+  for (const child of state.projects) {
+    if (child.parentId === id) {
+      child.parentId = project.parentId
+    }
+  }
+  state.projects = state.projects.filter((p) => p.id !== id)
+  state.repos = state.repos.filter((r) => r.projectId !== id)
+}
+
 const hasGit = (dir: string): boolean => fs.existsSync(path.join(dir, '.git'))
 
 /** Repositories directly in a folder, or one level further down, as in work/backend/api. */

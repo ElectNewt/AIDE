@@ -33,7 +33,7 @@ import * as plugins from './plugins'
 import { PLUGIN_STYLE } from './pluginStyle'
 import * as updates from './updates'
 import * as prepare from './prepare'
-import { addFolder, isInside, pathKey, syncRepos } from './projects'
+import { addFolder, isInside, pathKey, removeProject, syncRepos } from './projects'
 import { adoptShellPath } from './shellPath'
 import { Store } from './store'
 import { Terminals } from './terminal'
@@ -1271,18 +1271,14 @@ const api: Api = {
   },
 
   async removeProject(id) {
-    const project = store.project(id)
-    if (!project) return
-    if (store.state.threads.some((t) => t.projectId === id)) throw new Error('This project still has threads. Move or delete them first.')
-    if (store.state.threads.some((t) => t.repos.some((r) => r.projectId === id))) {
-      throw new Error('Threads in other projects still work in this project\'s repositories.')
-    }
-    // What was inside it moves up one level.
-    for (const child of store.state.projects) if (child.parentId === id) child.parentId = project.parentId
-    store.state.projects = store.state.projects.filter((p) => p.id !== id)
-    store.state.repos = store.state.repos.filter((r) => r.projectId !== id)
+    if (!store.project(id)) return
+    const affected = store.state.threads.filter((t) => t.projectId === id || t.projectIds.includes(id))
+    removeProject(store.state, id)
     store.save()
     emitProjects()
+    for (const thread of affected) {
+      emit({ type: 'thread', thread })
+    }
   },
 
   async rescanProjects() {
