@@ -426,6 +426,15 @@ function Queue({ thread, busy }: { thread: Thread; busy: boolean }): React.JSX.E
         <div className="queued" key={message.id}>
           <Shots owner={thread.id} images={message.images} />
           <span className="queued-text">{message.text}</span>
+          {busy && !message.text.startsWith('/') && (
+            <button
+              className="link"
+              title="The agent reads it after its current step and goes on with its work"
+              onClick={() => void attempt(api.sendNow(thread.id, message.id))}
+            >
+              Send now
+            </button>
+          )}
           <button
             className="link"
             title="Take it back into the box to change it"

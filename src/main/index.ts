@@ -1505,6 +1505,11 @@ const api: Api = {
     attachments.remove(owner, id)
   },
 
+  async sendNow(threadId, messageId) {
+    requireThread(threadId)
+    agents.sendNow(threadId, messageId)
+  },
+
   async unqueue(threadId, messageId) {
     agents.unqueue(threadId, messageId)
   },
