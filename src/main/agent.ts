@@ -26,7 +26,7 @@ import type {
   ThreadRepo,
   UsageLimit
 } from '../shared/types'
-import { closedPrs, findPrUrls, permissionGroup, promptCacheAfter, type CacheUsage } from '../shared/types'
+import { attachedNote, closedPrs, findPrUrls, isImage, permissionGroup, promptCacheAfter, type CacheUsage } from '../shared/types'
 import { describeTool, isFileEditTool } from '../shared/tools'
 import * as attachments from './attachments'
 import * as git from './git'
@@ -341,24 +341,30 @@ export class AgentManager {
 
   /**
    * What goes to the agent as your message: the text alone, or the attached
-   * images followed by the text. The text also says where each image is on
-   * disk, so the agent can use the file itself, say to put it in the repository.
+   * images followed by the text. The text also says where each attached file
+   * is on disk: an image, so the agent can use the file itself, say to put it
+   * in the repository; any other file, so the agent reads it.
    */
-  private content(thread: Thread, text: string, images: Attachment[]): SDKUserMessage['message']['content'] {
+  private content(thread: Thread, text: string, attached: Attachment[]): SDKUserMessage['message']['content'] {
     const blocks: { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }[] = []
+    const images: string[] = []
     const files: string[] = []
-    for (const image of images) {
+    for (const attachment of attached) {
       try {
-        const file = attachments.fileOf(thread.id, image)
-        blocks.push({ type: 'image', source: { type: 'base64', media_type: image.mime, data: fs.readFileSync(file).toString('base64') } })
-        files.push(file)
+        const file = attachments.fileOf(thread.id, attachment)
+        if (isImage(attachment)) {
+          blocks.push({ type: 'image', source: { type: 'base64', media_type: attachment.mime, data: fs.readFileSync(file).toString('base64') } })
+          images.push(file)
+        } else files.push(file)
       } catch {
         // The file is gone; the message goes without it.
       }
     }
-    if (!blocks.length) return text
-    const where = `[${files.length === 1 ? 'Attached image' : `Attached images, in this order`}: ${files.join(', ')}]`
-    return [...blocks, { type: 'text', text: text ? `${text}\n\n${where}` : where }] as SDKUserMessage['message']['content']
+    const where = attachedNote(images, files)
+    if (!where) return text
+    const said = text ? `${text}\n\n${where}` : where
+    if (!blocks.length) return said
+    return [...blocks, { type: 'text', text: said }] as SDKUserMessage['message']['content']
   }
 
   private newRun(own = false): Run {
@@ -1043,7 +1049,7 @@ export class AgentManager {
 
   private options(thread: Thread): Options {
     const folders = thread.repos.map((repo) => repo.cwd)
-    // Images you attached: the agent may read the files, not only see the pictures.
+    // Files you attached: the agent reads them, and may use an image's file, not only see the picture.
     const attached = attachments.folderIfAny(thread.id)
     if (attached) folders.push(attached)
     if (this.unopened(thread).length) {
@@ -1644,7 +1650,7 @@ export class AgentManager {
       const { query } = await loadSdk()
       const activity = items
         .map((i) => {
-          if (i.kind === 'user') return `DEVELOPER: ${clip(i.text, 1200)}${i.images?.length ? ` [with ${i.images.length} attached image${i.images.length === 1 ? '' : 's'}]` : ''}`
+          if (i.kind === 'user') return `DEVELOPER: ${clip(i.text, 1200)}${i.images?.length ? ` [with ${i.images.length} attached file${i.images.length === 1 ? '' : 's'}]` : ''}`
           if (i.kind === 'assistant') return `AGENT: ${clip(i.text, 1500)}`
           if (i.kind === 'tool') return `TOOL: ${describeTool(i.name, i.input)}${i.isError ? ' (failed)' : ''}`
           return `NOTE: ${clip(i.text, 300)}`

@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { LinkItem, PlacedPiece, Plugin, PluginKind, PluginPiece, PluginPlace, Project, Settings, Thread } from './types'
 import {
   asTicketKey,
+  attachedNote,
+  isImage,
+  safeFileName,
+  sizeLabel,
   closedPrs,
   findIssue,
   findPrUrls,
@@ -348,5 +352,39 @@ describe('a page whose address is given per project', () => {
   })
   it('falls back to the plugin’s own url where no address is given', () => {
     expect(pieceAddress(owner, { ...asks, url: 'https://d.example.com/start' }, { project: tree[3] }, tree)).toBe('https://d.example.com/start')
+  })
+})
+
+describe('attached files', () => {
+  it('sends only the image types Claude sees as pictures', () => {
+    expect(isImage({ mime: 'image/png' })).toBe(true)
+    expect(isImage({ mime: 'image/svg+xml' })).toBe(false)
+    expect(isImage({ mime: 'application/pdf' })).toBe(false)
+  })
+  it('keeps a file name close to the given one, but safe on Windows and macOS', () => {
+    expect(safeFileName('report.csv')).toBe('report.csv')
+    expect(safeFileName('C:\\Users\\someone\\notes.md')).toBe('notes.md')
+    expect(safeFileName('../../etc/passwd')).toBe('passwd')
+    expect(safeFileName('a:b?.txt')).toBe('a_b_.txt')
+    expect(safeFileName('CON.txt')).toBe('_CON.txt')
+    expect(safeFileName('name. ')).toBe('name')
+    expect(safeFileName('..')).toBe('file')
+    expect(safeFileName('', 'image')).toBe('image')
+    const long = safeFileName(`${'x'.repeat(200)}.json`)
+    expect(long).toHaveLength(120)
+    expect(long.endsWith('.json')).toBe(true)
+  })
+  it('tells the agent where images and other files are', () => {
+    expect(attachedNote([], [])).toBe('')
+    expect(attachedNote(['/a/1.png'], [])).toBe('[Attached image: /a/1.png]')
+    expect(attachedNote(['/a/1.png', '/a/2.png'], ['/a/x/spec.pdf'])).toBe(
+      '[Attached images, in this order: /a/1.png, /a/2.png]\n[Attached file, read it from disk: /a/x/spec.pdf]'
+    )
+  })
+  it('gives sizes in plain units', () => {
+    expect(sizeLabel(812)).toBe('812 B')
+    expect(sizeLabel(14 * 1024)).toBe('14 KB')
+    expect(sizeLabel(3.2 * 1024 * 1024)).toBe('3.2 MB')
+    expect(sizeLabel(40 * 1024 * 1024)).toBe('40 MB')
   })
 })

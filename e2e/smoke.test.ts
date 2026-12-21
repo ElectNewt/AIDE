@@ -119,6 +119,36 @@ describe('AIDE on a computer that has never seen it', () => {
     await expect.poll(async () => (await pluginPagesText()).join('\n'), { timeout: 20_000 }).toMatch(/Commits · shop[\s\S]*Add the cart/)
   })
 
+  it('takes files and pictures into the message of a new thread', async () => {
+    const kept = path.join(tmp, 'data', 'attachments', 'new')
+    await page.locator('.side-nav').getByText('New thread', { exact: true }).click()
+    const composer = page.locator('.new-thread .composer')
+    await composer.locator('input[type=file]').setInputFiles([
+      { name: 'orders.csv', mimeType: 'text/csv', buffer: Buffer.from('id,total\n482,19.99\n') },
+      { name: 'empty.log', mimeType: '', buffer: Buffer.alloc(0) },
+      { name: 'icon.png', mimeType: 'image/png', buffer: fs.readFileSync(path.join(root, 'build', 'icon.png')) }
+    ])
+    await composer.locator('.file-chip', { hasText: 'orders.csv' }).waitFor()
+    await composer.locator('.file-chip', { hasText: '0 B' }).waitFor()
+    await composer.locator('.shot img').waitFor()
+
+    // Dropped anywhere on the page, a file is attached too.
+    await page.evaluate(`{
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(new File(['%PDF-1.7'], 'spec.pdf', { type: 'application/pdf' }))
+      document.querySelector('.new-thread h1').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+    }`)
+    await composer.locator('.file-chip', { hasText: 'spec.pdf' }).waitFor()
+    expect(fs.readdirSync(kept)).toHaveLength(4)
+
+    // Taken out again, nothing of them stays behind.
+    for (let left = 3; left >= 0; left--) {
+      await composer.locator('.shot').first().hover()
+      await composer.locator('.shot-x').first().click()
+      await expect.poll(() => fs.readdirSync(kept).length).toBe(left)
+    }
+  })
+
   it('kept what was done for the next start', async () => {
     await expect.poll(() => saved()?.projects.map((project) => project.name)).toEqual(['shop'])
     // Nothing was written outside the test's own folders: no thread, so no worktree anywhere.

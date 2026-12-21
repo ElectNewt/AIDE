@@ -3,7 +3,7 @@ import type { Effort, PermissionMode, ThreadSuggestion } from '../../../shared/t
 import { projectChain, resolveConfig, ticketOf } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { sortByRecent } from '../util'
-import { AttachButton, Shots, addImages, forget, imagesIn, useDrop, useImages } from './Attachments'
+import { AttachButton, Shots, addFiles, forget, filesIn, useDrop, useImages } from './Attachments'
 import { Icon } from './icons'
 import { RunPickers } from './Pickers'
 
@@ -214,10 +214,10 @@ export function NewThread(): React.JSX.Element {
             rows={3}
             value={prompt}
             onPaste={(e) => {
-              const pasted = imagesIn(e.clipboardData)
+              const pasted = filesIn(e.clipboardData)
               if (!pasted.length) return
               e.preventDefault()
-              addImages('new', pasted)
+              addFiles('new', pasted)
             }}
             placeholder={
               settings.jira.enabled
@@ -235,11 +235,11 @@ export function NewThread(): React.JSX.Element {
           <div className="composer-bar">
             <RunPickers model={model} effort={effort} mode={mode} onModel={setModel} onEffort={setEffort} onMode={setMode} />
             <span className="grow" />
-            <AttachButton onPick={(files) => addImages('new', files)} />
+            <AttachButton onPick={(files) => addFiles('new', files)} />
             <button
               className="send"
               disabled={!prompt.trim() || busy || adding > 0 || !projects.length}
-              title={adding ? 'Reading the image…' : 'Start the thread (Enter)'}
+              title={adding ? 'Reading the file…' : 'Start the thread (Enter)'}
               onClick={() => void start()}
             >
               {busy ? <span className="spinner" /> : <Icon name="send" />}

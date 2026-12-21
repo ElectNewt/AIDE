@@ -7,7 +7,7 @@ import { describeTool, summarizeTools } from '../../../shared/tools'
 import { api, attempt, useStore } from '../store'
 import { bucketOf, duration, elapsed, mcpCommand, placeLabel, statusLabel, tokens, usageLevel } from '../util'
 import { attachTerminal, disposeTerminal, focusTerminal } from '../terminals'
-import { AttachButton, Shots, addImages, imagesIn, useDrop, useImages } from './Attachments'
+import { AttachButton, Shots, addFiles, filesIn, useDrop, useImages } from './Attachments'
 import { DiffView } from './DiffView'
 import { Badges, Icon, Ring, ThreadKey } from './icons'
 import { RunPickers } from './Pickers'
@@ -565,17 +565,17 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
           rows={1}
           value={text}
           onPaste={(e) => {
-            const pasted = imagesIn(e.clipboardData)
+            const pasted = filesIn(e.clipboardData)
             if (!pasted.length) return
             e.preventDefault()
-            addImages(thread.id, pasted)
+            addFiles(thread.id, pasted)
           }}
           placeholder={
             thread.run === 'blocked'
               ? 'Answer the request above. A message written here is sent after this turn'
               : thread.run === 'working'
                 ? 'The agent is working. Write your next message; it is sent when this turn ends'
-                : 'Tell the agent what to do next. Type / for a skill, paste or drop an image'
+                : 'Tell the agent what to do next. Type / for a skill, paste or drop a file'
           }
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -615,7 +615,7 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
             onMode={(permissionMode) => void attempt(api.updateThread(thread.id, { permissionMode }))}
           />
           <span className="grow" />
-          <AttachButton onPick={(files) => addImages(thread.id, files)} />
+          <AttachButton onPick={(files) => addFiles(thread.id, files)} />
           <ContextMeter thread={thread} />
           {busy && (
             <button className="send stop" title="Stop the agent" onClick={() => void attempt(api.stop(thread.id))}>
@@ -625,7 +625,7 @@ function Composer({ thread }: { thread: Thread }): React.JSX.Element {
           <button
             className="send"
             disabled={(!text.trim() && !images.length) || adding > 0}
-            title={adding ? 'Reading the image…' : busy ? 'Queue: sent when this turn ends (Enter)' : 'Send (Enter)'}
+            title={adding ? 'Reading the file…' : busy ? 'Queue: sent when this turn ends (Enter)' : 'Send (Enter)'}
             onClick={send}
           >
             <Icon name="send" />

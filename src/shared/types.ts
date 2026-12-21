@@ -184,7 +184,10 @@ export interface Skill {
   builtin: boolean
 }
 
-/** An image attached to a message. The file itself is kept in AIDE's data folder, with the thread. */
+/**
+ * A file attached to a message: an image the agent sees, or any other file it
+ * reads from disk. The file itself is kept in AIDE's data folder, with the thread.
+ */
 export interface Attachment {
   id: string
   /** The file's name as it was picked or dropped. A pasted image has a made-up one. */
@@ -192,6 +195,56 @@ export interface Attachment {
   mime: string
   /** Bytes on disk. */
   size: number
+}
+
+/** The image types Claude sees as pictures. Every other file is handed over as a file on disk. */
+export const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
+
+/** Files that are not pictures are read by the agent from disk, so they may be large; this keeps the window's copy of them sane. */
+export const MAX_FILE_BYTES = 50 * 1024 * 1024
+
+/** What you are told about a file over that size. */
+export const tooLarge = (name: string): string =>
+  `${name} is too large to attach: files can be up to ${sizeLabel(MAX_FILE_BYTES)}. Put it in the repository, or give the agent its path.`
+
+/** Whether an attachment is sent as a picture. */
+export const isImage = (attachment: Pick<Attachment, 'mime'>): boolean => attachment.mime in IMAGE_TYPES
+
+/**
+ * A name a file can have on Windows and macOS alike, kept as close to the
+ * given one as possible: no folders, no characters Windows refuses, no
+ * device names like CON, no trailing dots or spaces.
+ */
+export function safeFileName(name: string, fallback = 'file'): string {
+  const base = String(name ?? '').split(/[\\/]/).pop() ?? ''
+  // eslint-disable-next-line no-control-regex
+  let clean = base.replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim()
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(clean)) clean = `_${clean}`
+  if (!clean || /^\.+$/.test(clean)) clean = fallback
+  if (clean.length > 120) {
+    const ext = /\.[^.]{1,10}$/.exec(clean)?.[0] ?? ''
+    clean = clean.slice(0, 120 - ext.length) + ext
+  }
+  return clean
+}
+
+/**
+ * What the agent is told about attached files, after your text: where the
+ * images it sees are, in order, and where the other files are, for it to read.
+ */
+export function attachedNote(images: string[], files: string[]): string {
+  const notes: string[] = []
+  if (images.length) notes.push(`[${images.length === 1 ? 'Attached image' : 'Attached images, in this order'}: ${images.join(', ')}]`)
+  if (files.length) notes.push(`[${files.length === 1 ? 'Attached file, read it from disk' : 'Attached files, read them from disk'}: ${files.join(', ')}]`)
+  return notes.join('\n')
+}
+
+/** A file size for people: 812 B, 14 KB, 3.2 MB. */
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  const mb = bytes / (1024 * 1024)
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`
 }
 
 /** A message you wrote while the agent was busy; it is sent when the current turn ends. */
@@ -898,16 +951,18 @@ export interface Api {
   /** Gives a thread a repository of one of its projects, with a worktree of its own where the thread uses them. */
   addRepo(threadId: string, repoId: string): Promise<void>
   createThread(input: NewThreadInput): Promise<Thread>
-  /** Sends a message, with the images attached to it. While the agent is busy it is queued and sent when the turn ends. */
+  /** Sends a message, with the files attached to it. While the agent is busy it is queued and sent when the turn ends. */
   send(threadId: string, text: string, images?: Attachment[]): Promise<void>
   /**
-   * Keeps an image for the message being written in a thread, or on the
-   * new-thread page (`owner` "new"). `data` is the file, base64-encoded.
+   * Keeps a file (an image or any other) for the message being written in a
+   * thread, or on the new-thread page (`owner` "new"). `data` is the file, base64-encoded.
    */
-  attach(owner: string, file: { name: string; data: string }): Promise<Attachment>
+  attach(owner: string, file: { name: string; data: string; type?: string }): Promise<Attachment>
   /** An attached image as a data URL, to show it. */
   attachment(owner: string, id: string): Promise<string>
-  /** Takes an image out of the message being written. */
+  /** Shows an attached file in Explorer or the Finder. */
+  revealAttachment(owner: string, id: string): Promise<void>
+  /** Takes a file out of the message being written. */
   detach(owner: string, id: string): Promise<void>
   unqueue(threadId: string, messageId: string): Promise<void>
   stop(threadId: string): Promise<void>

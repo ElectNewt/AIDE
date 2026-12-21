@@ -1504,6 +1504,11 @@ const api: Api = {
     return attachments.dataUrl(owner, id)
   },
 
+  async revealAttachment(owner, id) {
+    if (owner !== 'new') requireThread(owner)
+    shell.showItemInFolder(attachments.pathOf(owner, id))
+  },
+
   async detach(owner, id) {
     if (owner !== 'new') requireThread(owner)
     attachments.remove(owner, id)
