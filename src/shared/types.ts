@@ -964,6 +964,7 @@ export interface Api {
   revealAttachment(owner: string, id: string): Promise<void>
   /** Takes a file out of the message being written. */
   detach(owner: string, id: string): Promise<void>
+  sendNow(threadId: string, messageId: string): Promise<void>
   unqueue(threadId: string, messageId: string): Promise<void>
   stop(threadId: string): Promise<void>
   /** Stops one piece of work the agent left running in the background. */

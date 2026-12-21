@@ -10,19 +10,21 @@ type Message = Record<string, unknown>
 /** Stands in for a Claude Code process: it reads its input and answers each message, unless told otherwise. */
 class FakeProcess {
   readonly received: string[] = []
+  readonly priorities: (string | undefined)[] = []
   inputEnded = false
   private out = new Inbox<Message>()
   /** Messages that this process does not answer by itself. */
   hold = new Set<string>()
 
   constructor(
-    prompt: AsyncIterable<{ message: { content: unknown } }>,
+    prompt: AsyncIterable<{ message: { content: unknown }; priority?: string }>,
     readonly options: Record<string, unknown>
   ) {
     void (async () => {
       for await (const message of prompt) {
         const text = String(message.message.content)
         this.received.push(text)
+        this.priorities.push(message.priority)
         if (!this.hold.has(text)) {
           this.answer(`Done: ${text}`)
         }
@@ -306,5 +308,63 @@ describe('the Claude Code process of a thread', () => {
     await agents.close(thread.id)
     expect(process.inputEnded).toBe(true)
     expect(thread.background).toBeUndefined()
+  })
+
+  it('gives one queued message to the running turn at once, and keeps the others for when it ends', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'warm up')
+    await until(() => texts(items).includes('Done: warm up') && thread.run === 'idle')
+    const [process] = processes
+    process.hold.add('build the front end')
+    process.hold.add('fix the review comment')
+    agents.send(thread.id, 'build the front end')
+    await until(() => process.received.includes('build the front end'))
+    agents.send(thread.id, 'fix the review comment')
+    agents.send(thread.id, 'then write the summary')
+    const [urgent] = thread.queue
+
+    agents.sendNow(thread.id, urgent.id)
+    await until(() => process.received.includes('fix the review comment'))
+    expect(process.priorities.at(-1)).toBe('next')
+    expect(thread.queue.map((message) => message.text)).toEqual(['then write the summary'])
+    expect(items.filter((item) => item.kind === 'user').map((item) => (item as { text: string }).text)).toEqual([
+      'warm up',
+      'build the front end',
+      'fix the review comment'
+    ])
+    expect(thread.run).toBe('working')
+
+    process.answer('Both done')
+    await until(() => texts(items).includes('Done: then write the summary') && thread.run === 'idle')
+    expect(process.received).toEqual(['warm up', 'build the front end', 'fix the review comment', 'then write the summary'])
+    expect(process.priorities.at(-1)).toBeUndefined()
+    await agents.close(thread.id)
+  })
+
+  it('keeps a command in the queue, because a command must start a turn of its own', async () => {
+    const { agents, thread, items } = setup()
+    agents.send(thread.id, 'warm up')
+    await until(() => texts(items).includes('Done: warm up') && thread.run === 'idle')
+    const [process] = processes
+    process.hold.add('long job')
+    agents.send(thread.id, 'long job')
+    await until(() => process.received.includes('long job'))
+    agents.send(thread.id, '/review')
+    agents.sendNow(thread.id, thread.queue[0].id)
+    expect(thread.queue.map((message) => message.text)).toEqual(['/review'])
+    expect(process.received).toEqual(['warm up', 'long job'])
+    process.answer('Long job done')
+    await until(() => process.received.includes('/review') && thread.run === 'idle')
+    await agents.close(thread.id)
+  })
+
+  it('sends the queue as usual when no turn runs', async () => {
+    const { agents, thread, items } = setup()
+    thread.queue.push({ id: 'held-1', text: 'held back' })
+    agents.sendNow(thread.id, 'held-1')
+    await until(() => texts(items).includes('Done: held back') && thread.run === 'idle')
+    expect(processes[0].priorities).toEqual([undefined])
+    expect(thread.queue).toEqual([])
+    await agents.close(thread.id)
   })
 })

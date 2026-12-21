@@ -582,7 +582,7 @@ export function ProjectPage({ project }: { project: Project }): React.JSX.Elemen
         {added('bottom')}
 
         <div className="pp-foot">
-          <button className="btn danger small" title="Removes this project. Sub-projects move up one level; threads must be moved or deleted first." onClick={() => void remove()}>
+          <button className="btn danger small" title="Removes this project. Sub-projects move up one level; done threads move up with them. Threads that are not done must be moved or deleted first." onClick={() => void remove()}>
             Remove this project
           </button>
         </div>

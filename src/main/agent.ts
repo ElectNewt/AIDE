@@ -237,6 +237,36 @@ export class AgentManager {
     this.startNext(thread)
   }
 
+  sendNow(threadId: string, messageId: string): void {
+    const thread = this.host.store.thread(threadId)
+    if (!thread) throw new Error('Thread not found')
+    const message = thread.queue.find((queued) => queued.id === messageId)
+    if (!message) return
+    if (!this.runs.has(threadId)) {
+      this.startNext(thread)
+      return
+    }
+    const session = this.sessions.get(threadId)
+    if (message.text.startsWith('/') || !session || session.turn !== this.runs.get(threadId) || session.inbox.isClosed) {
+      return
+    }
+    thread.queue = thread.queue.filter((queued) => queued.id !== messageId)
+    this.addItem(thread.id, {
+      id: message.id,
+      kind: 'user',
+      text: message.text,
+      ts: Date.now(),
+      ...(message.images?.length ? { images: message.images } : {})
+    })
+    session.inbox.push({
+      type: 'user',
+      message: { role: 'user', content: this.content(thread, message.text, message.images ?? []) },
+      parent_tool_use_id: null,
+      priority: 'next'
+    } as SDKUserMessage)
+    this.host.touch(thread)
+  }
+
   unqueue(threadId: string, messageId: string): void {
     const thread = this.host.store.thread(threadId)
     if (!thread) return
