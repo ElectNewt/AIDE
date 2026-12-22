@@ -1,11 +1,21 @@
 import os from 'node:os'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Item, Thread } from '../shared/types'
+import type { Item, ModelOption, Thread } from '../shared/types'
 import { Inbox } from './session'
 
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }))
 
 type Message = Record<string, unknown>
+type ReportedModel = { value: string; displayName: string; description: string; resolvedModel: string }
+
+const opus = (version: string): ReportedModel[] =>
+  ['default', 'opus'].map((value) => ({
+    value,
+    displayName: `Opus ${version}`,
+    description: '',
+    resolvedModel: `claude-opus-${version.replace('.', '-')}`
+  }))
+let reportedModels: ReportedModel[] = []
 
 /** Stands in for a Claude Code process: it reads its input and answers each message, unless told otherwise. */
 class FakeProcess {
@@ -68,6 +78,16 @@ class FakeProcess {
   async accountInfo(): Promise<Record<string, unknown>> {
     return {}
   }
+  async mcpServerStatus(): Promise<[]> {
+    return []
+  }
+  async supportedCommands(): Promise<[]> {
+    return []
+  }
+  private readonly models = reportedModels
+  async supportedModels(): Promise<ReportedModel[]> {
+    return this.models
+  }
 
   [Symbol.asyncIterator](): AsyncIterator<Message> {
     return this.out[Symbol.asyncIterator]()
@@ -98,7 +118,7 @@ async function until(check: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
-function setup(): { agents: InstanceType<typeof AgentManager>; thread: Thread; items: Item[] } {
+function setup(): { agents: InstanceType<typeof AgentManager>; thread: Thread; items: Item[]; models: () => ModelOption[] } {
   const items: Item[] = []
   const thread = {
     id: 'thread-1',
@@ -132,7 +152,7 @@ function setup(): { agents: InstanceType<typeof AgentManager>; thread: Thread; i
     appendItem: (_id: string, item: Item) => items.push(item),
     loadTranscript: () => [],
     save: () => undefined,
-    state: { settings: { autoRecap: false }, models: [], usage: undefined }
+    state: { settings: { autoRecap: false }, models: [] as ModelOption[], usage: undefined }
   }
   const agents = new AgentManager({
     store: store as never,
@@ -153,7 +173,7 @@ function setup(): { agents: InstanceType<typeof AgentManager>; thread: Thread; i
     redirect: async () => undefined,
     adoptRepo: async () => undefined
   })
-  return { agents, thread, items }
+  return { agents, thread, items, models: () => store.state.models }
 }
 
 const texts = (items: Item[]): string[] => items.filter((item) => item.kind === 'assistant' || item.kind === 'notice').map((item) => (item as { text: string }).text)
@@ -366,5 +386,52 @@ describe('the Claude Code process of a thread', () => {
     expect(processes[0].priorities).toEqual([undefined])
     expect(thread.queue).toEqual([])
     await agents.close(thread.id)
+  })
+})
+
+describe('the models the account offers', () => {
+  beforeEach(() => {
+    processes.length = 0
+    reportedModels = opus('5.5')
+  })
+
+  const opusLabel = (models: ModelOption[]): string | undefined => models.find((m) => m.value === 'opus')?.label
+
+  it('takes the new names from the next process, when the one at start still reported the old ones', async () => {
+    const { agents, thread, models } = setup()
+    await agents.probeDefaults()
+    expect(opusLabel(models())).toBe('Opus 5.5')
+    reportedModels = opus('5.6')
+    await agents.refreshSession(thread)
+    expect(opusLabel(models())).toBe('Opus 5.6')
+  })
+
+  it('takes the new names when it reads the plan usage, with no thread open', async () => {
+    const { agents, models } = setup()
+    await agents.probeDefaults()
+    reportedModels = opus('5.6')
+    await agents.refreshUsage()
+    expect(opusLabel(models())).toBe('Opus 5.6')
+  })
+
+  it('keeps the new names when a process from before them is asked again', async () => {
+    const { agents, thread, items, models } = setup()
+    agents.send(thread.id, 'hello')
+    await until(() => texts(items).includes('Done: hello') && thread.run === 'idle')
+    reportedModels = opus('5.6')
+    await agents.probeDefaults()
+    await agents.refreshSession(thread)
+    expect(opusLabel(models())).toBe('Opus 5.6')
+    await agents.close(thread.id)
+  })
+
+  it('keeps what the default really runs when a thread with a model of its own reads the list', async () => {
+    const { agents, thread, models } = setup()
+    await agents.probeDefaults()
+    Object.assign(models()[0], { resolved: 'claude-haiku-5-5', effort: 'medium' })
+    thread.model = 'opus'
+    reportedModels = opus('5.6')
+    await agents.refreshSession(thread)
+    expect(models()[0]).toMatchObject({ value: 'default', resolved: 'claude-haiku-5-5', effort: 'medium' })
   })
 })

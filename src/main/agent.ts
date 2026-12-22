@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AgentDefinition,
   CanUseTool,
@@ -18,6 +19,7 @@ import type {
   Attachment,
   Effort,
   Item,
+  ModelOption,
   PendingRequest,
   Repo,
   RequestResponse,
@@ -180,7 +182,9 @@ export class AgentManager {
   private runs = new Map<string, Run>()
   /** The live Claude Code process, by thread. */
   private sessions = new Map<string, Session>()
-  private modelsAt = 0
+  private processStarts = new WeakMap<Query, number>()
+  private lastStart = 0
+  private modelsFromStart = 0
   /** What each thread's agent can run as "/name", as last reported by Claude Code. */
   private skills = new Map<string, Skill[]>()
   private probes = new Map<string, Promise<Skill[]>>()
@@ -594,6 +598,7 @@ export class AgentManager {
         }
       }
     })
+    this.noteStart(session.query)
     this.sessions.set(thread.id, session)
     void this.pump(thread, session).finally(ended)
     return session
@@ -983,7 +988,11 @@ export class AgentManager {
         : this.idle(
             { cwd: os.homedir(), env: { ...process.env }, settingSources: ['user'], pathToClaudeCodeExecutable: this.host.claudePath() },
             30_000,
-            (q) => this.readUsage(q)
+            async (q) => {
+              await this.refreshModels(q)
+              await this.readApplied(undefined, q)
+              await this.readUsage(q)
+            }
           )
     ).catch(() => undefined)
     this.usageProbe = work
@@ -1222,6 +1231,7 @@ export class AgentManager {
       await hold
     }
     const q = query({ prompt: idle(), options: { ...options, abortController: abort, persistSession: false } })
+    this.noteStart(q)
     void (async () => {
       try {
         for await (const _ of q) void _
@@ -1546,28 +1556,34 @@ export class AgentManager {
     }
   }
 
-  /** Learns which models this account can use, from the running session, about once a day. */
+  private noteStart(q: Query): void {
+    this.processStarts.set(q, ++this.lastStart)
+  }
+
+  /** Learns which models this account can use. */
   private async refreshModels(q: Query): Promise<void> {
     const state = this.host.store.state
-    const complete = state.models.length > 0 && state.models.every((m) => m.efforts && m.resolved !== undefined)
-    if (complete && Date.now() - this.modelsAt < 24 * 3600 * 1000) return
-    this.modelsAt = Date.now()
+    const start = this.processStarts.get(q) ?? 0
+    if (start <= this.modelsFromStart) return
     try {
       const models = await q.supportedModels()
-      if (!models?.length) return
-      const defaultEffort = state.models.find((m) => m.value === 'default')?.effort
-      state.models = models.map((m) => ({
+      if (!models?.length || start <= this.modelsFromStart) return
+      this.modelsFromStart = start
+      const knownDefault = state.models.find((m) => m.value === 'default')
+      const next: ModelOption[] = models.map((m) => ({
         value: m.value,
         label: m.displayName,
         description: m.description,
         efforts: m.supportedEffortLevels ?? [],
-        resolved: m.resolvedModel ?? '',
-        effort: m.value === 'default' ? defaultEffort : undefined
+        resolved: (m.value === 'default' && knownDefault?.resolved) || (m.resolvedModel ?? ''),
+        effort: m.value === 'default' ? knownDefault?.effort : undefined
       }))
+      if (isDeepStrictEqual(next, state.models)) return
+      state.models = next
       this.host.store.save()
       this.host.emit({ type: 'models', models: state.models })
     } catch {
-      this.modelsAt = 0 // Try again on the next turn.
+      return
     }
   }
 
