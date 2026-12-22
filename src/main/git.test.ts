@@ -121,7 +121,10 @@ describe('a thread’s own checkout', () => {
     expect(await git.isIgnored(tree.path, '.env')).toBe(true)
     expect(await git.isIgnored(tree.path, 'new.txt')).toBe(false)
     expect(await git.ignored(tree.path)).toEqual(['.env'])
-    expect(await git.diff(tree.path, tree.baseSha, 'a.txt')).toContain('+three')
+    const edited = await git.diff(tree.path, tree.baseSha, 'a.txt')
+    expect(edited.isNew).toBe(false)
+    expect(edited.text).toContain('+three')
+    expect(await git.diff(tree.path, tree.baseSha, 'new.txt')).toEqual({ text: '', isNew: true })
 
     expect(await git.commitAll(tree.path, 'change things')).toBe(true)
     expect(await git.commitAll(tree.path, 'nothing left')).toBe(false)
@@ -131,6 +134,42 @@ describe('a thread’s own checkout', () => {
 
     await git.removeWorktree(repo, tree.path)
     expect(fs.existsSync(tree.path)).toBe(false)
+  })
+})
+
+describe('the changes of one file', () => {
+  it('are only the edited lines when the file was also renamed', async () => {
+    const dir = path.join(tmp, 'renames')
+    fs.mkdirSync(dir)
+    run(dir, 'init', '-q', '-b', 'main')
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(dir, 'config', key, value)
+    }
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`)
+    write(dir, 'cart.txt', lines.join('\n') + '\n')
+    run(dir, 'add', '-A')
+    run(dir, 'commit', '-q', '-m', 'first')
+    const base = await git.headSha(dir)
+
+    run(dir, 'mv', 'cart.txt', 'basket.txt')
+    write(dir, 'basket.txt', lines.with(19, 'edited').join('\n') + '\n')
+    const renamed = await git.diff(dir, base, 'basket.txt')
+    expect(renamed.isNew).toBe(false)
+    expect(renamed.text).toContain('-line 20\n+edited\n')
+    expect(renamed.text).not.toContain('line 1\n')
+  })
+
+  it('are the whole file only while it is new, committed or not', async () => {
+    const base = await git.headSha(repo)
+    const tree = await git.createWorktree({ name: 'shop', path: repo }, 'ws-new-file', 'shop', 'aide/new-file')
+    write(tree.path, 'new.txt', 'hello\n')
+    expect((await git.diff(tree.path, base, 'new.txt')).isNew).toBe(true)
+    run(tree.path, 'add', '-A')
+    run(tree.path, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'add')
+    expect((await git.diff(tree.path, base, 'new.txt')).isNew).toBe(true)
+    expect(await git.diff(tree.path, base, 'a.txt')).toEqual({ text: '', isNew: false })
+    await expect(git.diff(tree.path, 'no-such-commit', 'a.txt')).rejects.toThrow()
+    await git.removeWorktree(repo, tree.path)
   })
 })
 

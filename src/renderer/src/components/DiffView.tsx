@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Thread, ThreadFile } from '../../../shared/types'
+import type { FileDiff, Thread, ThreadFile } from '../../../shared/types'
 import { highlightLines, languageOf } from '../highlight'
 import { api, attempt, useStore } from '../store'
 
@@ -52,30 +52,31 @@ function diffLines(diff: string, language: string | undefined): DiffLine[] {
 }
 
 export function DiffView({ thread, target }: { thread: Thread; target: ThreadFile }): React.JSX.Element {
-  const [mode, setMode] = useState<'diff' | 'file'>('diff')
-  const [diff, setDiff] = useState<string | null>(null)
+  const [diff, setDiff] = useState<FileDiff | null>(null)
+  const [failed, setFailed] = useState(false)
   const [content, setContent] = useState<string | null>(null)
   const { repoId, path: file } = target
   const repo = thread.repos.find((r) => r.repoId === repoId)
   const language = useMemo(() => languageOf(file), [file])
-  const changes = useMemo(() => (diff === null ? null : diffLines(diff, language)), [diff, language])
+  const changes = useMemo(() => (diff?.text.trim() ? diffLines(diff.text, language) : null), [diff, language])
   const whole = useMemo(() => (content === null ? null : highlightLines(content.replace(/\r\n/g, '\n'), language)), [content, language])
 
   useEffect(() => {
     let live = true
     setDiff(null)
+    setFailed(false)
     setContent(null)
     void api.getDiff(thread.id, repoId, file).then(
-      (text) => {
+      (result) => {
         if (!live) return
-        setDiff(text)
-        if (!text.trim()) setMode('file') // New or untracked file: nothing to diff against.
+        setDiff(result)
+        if (!result.isNew) return
+        void api.readFile(thread.id, repoId, file).then(
+          (text) => live && setContent(text),
+          () => live && setContent('(This file no longer exists in the thread.)')
+        )
       },
-      () => live && setDiff('')
-    )
-    void api.readFile(thread.id, repoId, file).then(
-      (text) => live && setContent(text),
-      () => live && setContent('(This file no longer exists in the thread.)')
+      () => live && setFailed(true)
     )
     return () => {
       live = false
@@ -89,14 +90,7 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
           {thread.repos.length > 1 && repo ? `${repo.name}/` : ''}
           {file}
         </span>
-        <div className="seg">
-          <button className={mode === 'diff' ? 'on' : ''} onClick={() => setMode('diff')} disabled={!diff?.trim()}>
-            Changes
-          </button>
-          <button className={mode === 'file' ? 'on' : ''} onClick={() => setMode('file')}>
-            Whole file
-          </button>
-        </div>
+        {diff?.isNew && <span className="muted">New file</span>}
         <button className="btn" onClick={() => void attempt(api.openInEditor(thread.id, repoId, file))}>
           Open in editor
         </button>
@@ -105,9 +99,13 @@ export function DiffView({ thread, target }: { thread: Thread; target: ThreadFil
         </button>
       </div>
       <div className="diff-body">
-        {mode === 'diff' ? (
+        {failed ? (
+          <div className="muted pad">The changes in this file could not be read.</div>
+        ) : diff === null ? (
+          <div className="muted pad">Loading…</div>
+        ) : !diff.isNew ? (
           changes === null ? (
-            <div className="muted pad">Loading…</div>
+            <div className="muted pad">No changes in this file.</div>
           ) : (
             <pre className="code diff full">
               {changes.map((line, i) =>

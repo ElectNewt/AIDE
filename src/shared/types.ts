@@ -418,6 +418,11 @@ export interface FileChange {
   removed?: number
 }
 
+export interface FileDiff {
+  text: string
+  isNew: boolean
+}
+
 export interface PrFile {
   path: string
   status: FileChange['status']
@@ -981,7 +986,7 @@ export interface Api {
   deleteThread(threadId: string, removeWorktree: boolean): Promise<void>
   getTranscript(threadId: string): Promise<Item[]>
   getChanges(threadId: string): Promise<FileChange[]>
-  getDiff(threadId: string, repoId: string, file: string): Promise<string>
+  getDiff(threadId: string, repoId: string, file: string): Promise<FileDiff>
   readFile(threadId: string, repoId: string, file: string): Promise<string>
   openInEditor(threadId: string, repoId?: string, file?: string): Promise<void>
   revealThread(threadId: string, repoId?: string): Promise<void>

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { FileChange } from '../shared/types'
+import type { FileChange, FileDiff } from '../shared/types'
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -448,7 +448,18 @@ export async function changes(cwd: string, base: string | undefined): Promise<Re
   return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path))
 }
 
-export async function diff(cwd: string, base: string | undefined, file: string): Promise<string> {
-  if (!base) return ''
-  return git(cwd, ['diff', base, '--', file]).catch(() => '')
+async function renamedFrom(cwd: string, base: string, file: string): Promise<string | undefined> {
+  const fields = (await git(cwd, ['diff', '-M', '--name-status', '--diff-filter=R', '-z', base])).split('\0')
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    if (fields[i + 2] === file) return fields[i + 1]
+  }
+  return undefined
+}
+
+export async function diff(cwd: string, base: string | undefined, file: string): Promise<FileDiff> {
+  if (!base) return { text: '', isNew: true }
+  const existed = (await git(cwd, ['ls-tree', '--name-only', base, '--', file])).trim() !== ''
+  const oldPath = existed ? undefined : await renamedFrom(cwd, base, file)
+  if (!existed && !oldPath) return { text: '', isNew: true }
+  return { text: await git(cwd, ['diff', '-M', base, '--', ...(oldPath ? [oldPath] : []), file]), isNew: false }
 }

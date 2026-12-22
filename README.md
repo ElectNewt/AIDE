@@ -119,8 +119,8 @@ The projects, tickets, pull requests and plugin data in the pictures below are m
 - **Park with a note.** Set a thread aside with a note to your future self; it stops counting toward your
   load.
 - **Review without leaving.** See each thread's diff against the commit it started from, or open the
-  worktree in your editor. The code is coloured by its language, as in an
-  editor, in the changes and in the whole file.
+  worktree in your editor. A file that was already there shows only its changed lines, highlighted; a new
+  file shows whole. The code is coloured by its language, as in an editor.
 
   ![The diff of a file the thread changed](docs/screenshots/diff.png)
 
