@@ -308,6 +308,25 @@ describe('the Claude Code process of a thread', () => {
     await agents.close(thread.id)
   })
 
+  it('can open the artifacts of your account, unless you switched them off', async () => {
+    const artifactSwitch = async (): Promise<string | undefined> => {
+      processes.length = 0
+      const { agents, thread, items } = setup()
+      agents.send(thread.id, 'hello')
+      await until(() => texts(items).includes('Done: hello') && thread.run === 'idle')
+      await agents.close(thread.id)
+      return (processes[0].options.env as NodeJS.ProcessEnv).CLAUDE_CODE_ARTIFACT
+    }
+    try {
+      vi.stubEnv('CLAUDE_CODE_ARTIFACT', undefined)
+      expect(await artifactSwitch()).toBe('1')
+      vi.stubEnv('CLAUDE_CODE_ARTIFACT', '0')
+      expect(await artifactSwitch()).toBe('0')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('ends only the turn on Stop; the process and its background work go on', async () => {
     const { agents, thread, items } = setup()
     agents.send(thread.id, 'warm up')

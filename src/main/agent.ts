@@ -1108,7 +1108,7 @@ export class AgentManager {
       additionalDirectories: extra.filter((folder) => !extra.some((other) => other !== folder && isInside(folder, other))),
       // Have Claude Code read the CLAUDE.md of those extra repositories too. AIDE_THREAD lets your
       // hooks and scripts tell that they run in an AIDE thread, and which one.
-      env: { ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1', AIDE_THREAD: thread.id },
+      env: { CLAUDE_CODE_ARTIFACT: '1', ...process.env, CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1', AIDE_THREAD: thread.id },
       // Load the same settings Claude Code itself would here, including your MCP servers and skills.
       settingSources: ['user', 'project', 'local'],
       ...this.memorySettings(thread),
