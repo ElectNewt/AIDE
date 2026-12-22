@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { UpdateState } from '../shared/types'
 
+declare const __BUILT_FROM__: string
+
 /**
  * AIDE updating itself, for a copy that runs from its own git checkout: it
  * looks whether the branch it follows has changes it lacks, and on your word
@@ -41,6 +43,12 @@ function git(args: string[], timeout = 20_000): Promise<string> {
   })
 }
 
+async function runningCommit(): Promise<string> {
+  const builtFrom = typeof __BUILT_FROM__ === 'string' ? __BUILT_FROM__ : ''
+  if (dev || !builtFrom) return 'HEAD'
+  return git(['rev-parse', '--verify', '--quiet', `${builtFrom}^{commit}`]).catch(() => 'HEAD')
+}
+
 const resultFile = (): string => path.join(dataDir, 'update-result.json')
 const logFile = (): string => path.join(dataDir, 'update.log')
 
@@ -60,7 +68,7 @@ function why(error: unknown): string {
   return said.split('\n').filter(Boolean).slice(-2).join(' ')
 }
 
-/** Looks whether the branch this copy follows has changes it lacks. */
+/** Looks whether the branch this copy follows, or its own checkout, has changes it was not built from. */
 export async function check(): Promise<void> {
   if (app.isPackaged || state.busy) return
   if (!fs.existsSync(path.join(root(), '.git'))) return
@@ -71,7 +79,7 @@ export async function check(): Promise<void> {
     if (!follows) return set({ can: false, follows: '', changes: [], busy: undefined, error: undefined })
     set({ can: true, follows })
     await git(['fetch', '--quiet'], 60_000)
-    const log = await git(['log', '--format=%s', '-n', '50', 'HEAD..@{u}'])
+    const log = await git(['log', '--format=%s', '-n', '50', 'HEAD', '@{u}', '--not', await runningCommit()])
     set({ changes: log ? log.split('\n') : [], checkedAt: Date.now(), error: undefined, busy: undefined })
   } catch (error) {
     set({ busy: undefined, error: why(error) })
@@ -119,7 +127,7 @@ export async function apply(close: () => void): Promise<void> {
   if (!state.can || state.busy) return
   set({ busy: 'updating', error: undefined, note: undefined })
   try {
-    const before = await git(['rev-parse', 'HEAD'])
+    const before = await git(['rev-parse', await runningCommit()])
     await git(['pull', '--ff-only', '--quiet'], 120_000)
     const taken = Number(await git(['rev-list', '--count', `${before}..HEAD`])) || 0
     const count = taken === 1 ? '1 new change' : `${taken} new changes`

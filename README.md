@@ -694,10 +694,10 @@ macOS. The shortcut points at the folder you cloned into, so keep the folder; ru
 if you move it.
 
 **Updates.** AIDE looks at its repository when it starts and every half hour. When the branch it follows
-has changes it lacks, a download icon shows beside its name at the top of the sidebar. Click it to see
-what is new, then *Update and restart*: AIDE takes the changes, closes, builds itself again and comes
-back, and says how it went. Your threads and settings are kept. Settings → Updates shows what it follows
-and has *Look now*.
+has changes it lacks, or its checkout has commits it was not built from, a download icon shows beside
+its name at the top of the sidebar. Click it to see what is new, then *Update and restart*: AIDE takes
+the changes, closes, builds itself again and comes back, and says how it went. Your threads and settings
+are kept. Settings → Updates shows what it follows and has *Look now*.
 
 - It only ever takes changes git can add on top of what the checkout has. If you changed files in the
   checkout or made commits of your own there, it says so and leaves everything as it is.
