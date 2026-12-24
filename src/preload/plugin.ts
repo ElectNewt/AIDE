@@ -43,6 +43,7 @@ if (location.protocol === 'aide-plugin:') {
     },
     /** Runs one of the commands the plugin names in its aide-plugin.json and gives back what it printed. */
     run: (command: string, input?: unknown): Promise<unknown> => ask('run', String(command), input),
+    write: (text: string): Promise<unknown> => ask('write', String(text)),
     /** Opens a web address in your browser. */
     open: (url: string): Promise<unknown> => ask('open', String(url))
   })

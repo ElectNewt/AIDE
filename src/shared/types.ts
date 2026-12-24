@@ -635,6 +635,13 @@ export const pieceKey = (plugin: Plugin, piece: PluginPiece): string => `${plugi
 /** What a plugin still needs before it can work: its checks that did not pass. */
 export const pluginNeeds = (plugin: Plugin): PluginCheck[] => plugin.checks.filter((check) => check.ok === false)
 
+export function draftWith(draft: string, text: string): string {
+  const added = text.trim().slice(0, 20_000)
+  const kept = draft.trimEnd()
+  if (!added || kept === added || kept.endsWith(`\n\n${added}`)) return draft
+  return kept ? `${kept}\n\n${added}` : added
+}
+
 /** The plugins in use for work in a project. */
 export function pluginsFor(plugins: Plugin[], projects: Project[], settings: Settings, projectId: string | undefined): Plugin[] {
   const off = resolveConfig(projects, settings, projectId).pluginsOff

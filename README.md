@@ -577,6 +577,7 @@ one that does not pass stops the ones after it.
 | `await aide.context()` | Gives what the page is shown for: the same as [what a command is told](#what-a-command-is-told), without `input`. |
 | `aide.onContext(fn)` | Calls `fn(context)` when that changes: a ticket or a branch that came later, the light or dark look. |
 | `await aide.run(name, input)` | Runs the command of that name from `commands` and gives back what it printed, as a value where it is JSON and as text where it is not. `input` is anything you want to pass. The command has 60 seconds. If it fails, the call throws with what the command said. |
+| `await aide.write(text)` | Puts text in the thread's message box, after anything you were writing there, and shows the conversation. It never sends it: you do. On a project's page it throws, as there is no message box. |
 | `aide.open(url)` | Opens a web address in your browser. |
 
 `aide.run` is how a page reaches a service that needs a token or does not allow requests from a web

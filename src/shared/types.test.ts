@@ -7,6 +7,7 @@ import {
   safeFileName,
   sizeLabel,
   closedPrs,
+  draftWith,
   findIssue,
   findPrUrls,
   findTicketKey,
@@ -386,5 +387,20 @@ describe('attached files', () => {
     expect(sizeLabel(14 * 1024)).toBe('14 KB')
     expect(sizeLabel(3.2 * 1024 * 1024)).toBe('3.2 MB')
     expect(sizeLabel(40 * 1024 * 1024)).toBe('40 MB')
+  })
+})
+
+describe('text a plugin puts in the message box', () => {
+  it('goes after what you were writing', () => {
+    expect(draftWith('', ' Fix the failing test. ')).toBe('Fix the failing test.')
+    expect(draftWith('Wait for me\n', 'Fix the failing test.')).toBe('Wait for me\n\nFix the failing test.')
+  })
+  it('is there once, however often it is asked for', () => {
+    const once = draftWith('Wait for me', 'Fix the failing test.')
+    expect(draftWith(once, 'Fix the failing test.')).toBe(once)
+    expect(draftWith('Fix the failing test.', 'Fix the failing test.')).toBe('Fix the failing test.')
+  })
+  it('changes nothing when it is empty', () => {
+    expect(draftWith('Wait for me ', '  ')).toBe('Wait for me ')
   })
 })

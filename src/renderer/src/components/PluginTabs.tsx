@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { PlaceRef, PlacedPiece, Plugin, PluginKind, PluginPlace, Project, Thread } from '../../../shared/types'
-import { givenAddress, landsAfter, movedLayout, PLUGIN_SCHEME, pieceAddress, pieceKey, piecesFor, pluginNeeds } from '../../../shared/types'
+import { draftWith, givenAddress, landsAfter, movedLayout, PLUGIN_SCHEME, pieceAddress, pieceKey, piecesFor, pluginNeeds } from '../../../shared/types'
 import { api, attempt, useStore } from '../store'
 import { Icon } from './icons'
 
@@ -21,6 +21,16 @@ export function usePieces(at: Place, kind: PluginKind): PlacedPiece[] {
   const projectId = at.thread ? at.thread.projectId : at.project.id
   const place = at.thread ? 'thread' : 'project'
   return useMemo(() => piecesFor(plugins, projects, settings, projectId, place, kind), [plugins, projects, settings, projectId, place, kind])
+}
+
+async function writeMessage(at: Place, text: string): Promise<void> {
+  if (!at.thread) throw new Error('Only a thread has a message box.')
+  const { id } = at.thread
+  const state = useStore.getState()
+  state.setDraft(id, draftWith(state.drafts[id] ?? '', text))
+  state.setOpenFile(null)
+  state.setPluginTab(id, null)
+  setTimeout(() => document.querySelector<HTMLTextAreaElement>(`[data-thread="${id}"] .composer textarea`)?.focus(), 0)
 }
 
 /** What a dragged piece is carried as. Not plain text, so it cannot be dropped into what you are typing. */
@@ -227,7 +237,9 @@ function usePluginView(
             ? api.pluginRun(entry.plugin.id, String(input[0]), input[1], where)
             : method === 'open'
               ? api.openExternal(String(input[0]))
-              : Promise.reject(new Error(`AIDE has no "${method}" for a plugin.`))
+              : method === 'write'
+                ? writeMessage(place.current, String(input[0]))
+                : Promise.reject(new Error(`AIDE has no "${method}" for a plugin.`))
       work.then(
         (value) => page.send('aide:reply', id, true, value),
         (error: unknown) => page.send('aide:reply', id, false, plain(error))

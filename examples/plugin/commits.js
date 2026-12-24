@@ -2,6 +2,7 @@
 //   aide.context()        what the page is shown for: a thread, or a project
 //   aide.onContext(fn)    called when that changes (a ticket or a branch that came later)
 //   aide.run(name, input) runs a command named in aide-plugin.json and gives back what it printed
+//   aide.write(text)      puts text in the thread's message box, for you to send
 //   aide.open(url)        opens a web address in your browser
 const out = document.getElementById('out')
 const state = document.getElementById('state')
