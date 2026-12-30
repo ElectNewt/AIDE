@@ -176,14 +176,7 @@ export async function startBranch(dir: string, chosen?: string, usual?: string):
  */
 export async function freshBase(dir: string, branch: string, fetchMs = 20_000): Promise<string> {
   const remote = `origin/${branch}`
-  await new Promise<void>((resolve) => {
-    execFile(
-      'git',
-      ['fetch', '--quiet', 'origin', `refs/heads/${branch}:refs/remotes/origin/${branch}`],
-      { cwd: dir, windowsHide: true, timeout: fetchMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
-      () => resolve()
-    )
-  })
+  await fetchBranch(dir, branch, fetchMs)
   const hasRemote = (await git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}`]).catch(() => '')).trim()
   if (!hasRemote) {
     return branch
@@ -196,6 +189,42 @@ export async function freshBase(dir: string, branch: string, fetchMs = 20_000): 
     .then(() => true)
     .catch(() => false)
   return behind ? remote : branch
+}
+
+function fetchBranch(dir: string, branch: string, fetchMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    execFile(
+      'git',
+      ['fetch', '--quiet', 'origin', `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+      { cwd: dir, windowsHide: true, timeout: fetchMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      () => resolve()
+    )
+  })
+}
+
+export async function isLanded(cwd: string, baseSha: string | undefined, branch: string | undefined, fetchMs = 20_000): Promise<boolean> {
+  if (!baseSha || !branch) {
+    return false
+  }
+  const own = Number((await git(cwd, ['rev-list', '--count', `${baseSha}..HEAD`]).catch(() => '0')).trim()) || 0
+  if (!own) {
+    return false
+  }
+  await fetchBranch(cwd, branch, fetchMs)
+  const remote = `refs/remotes/origin/${branch}`
+  const inHistory = await git(cwd, ['merge-base', '--is-ancestor', 'HEAD', remote]).then(
+    () => true,
+    () => false
+  )
+  if (inHistory) {
+    return true
+  }
+  const [merged, current] = await Promise.all([
+    git(cwd, ['merge-tree', '--write-tree', remote, 'HEAD']).catch(() => ''),
+    git(cwd, ['rev-parse', '--verify', `${remote}^{tree}`]).catch(() => '')
+  ])
+  const tree = merged.split('\n')[0].trim()
+  return Boolean(tree) && tree === current.trim()
 }
 
 /** The folder of a repository's own git data, which all its worktrees share; undefined outside git. */

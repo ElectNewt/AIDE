@@ -912,18 +912,21 @@ function refreshLinks(thread: Thread): Promise<LinkGroup[]> {
   return work
 }
 
-/** When each thread's pull requests were first seen to be all merged. */
+/** When each thread's work was first seen to be merged: its pull requests, or its commits in origin. */
 const mergedSince = new Map<string, number>()
 const tidying = new Set<string>()
 /** How long a merged thread is left alone, so you can still finish up in it. */
 const TIDY_AFTER_MS = Number(process.env.AIDE_TIDY_AFTER_MS) || 10 * 60_000
 
 /**
- * Clears up after a thread whose pull requests are all merged: removes its
- * worktrees and its local branches and marks it done. Nothing is removed that
- * exists nowhere else: a worktree with uncommitted files, or with commits
- * that are not what was merged, keeps the whole thread as it is. The
- * conversation stays; written to again, the thread takes fresh checkouts.
+ * Clears up after a thread whose work is merged: its pull requests are all
+ * merged, or, with none open, its changes are already in origin's branch (a
+ * push straight to main, or a pull request merged, squashed or rebased that
+ * GitHub did not tell about). Removes its worktrees and its local branches and
+ * marks it done. Nothing is removed that exists nowhere else: a worktree with
+ * uncommitted files, or with commits that are not what was merged, keeps the
+ * whole thread as it is. The conversation stays; written to again, the thread
+ * takes fresh checkouts.
  * Left to itself this waits a while after the merge and never touches a thread
  * that is on screen or busy; marking the thread done yourself asks for it now.
  */
@@ -931,20 +934,43 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
   const group = groups.find((g) => g.integration === 'github')
   const prs = (group?.items ?? []).filter((item) => item.kind === 'pr')
   const merged = prs.filter((pr) => pr.state === 'merged')
-  if (!group || group.error || !merged.length || prs.some((pr) => pr.state === 'open' || pr.state === 'draft')) {
+  const own = thread.repos.filter((repo) => repo.isolated)
+  if (group?.error || prs.some((pr) => pr.state === 'open' || pr.state === 'draft') || (!merged.length && !own.length)) {
     mergedSince.delete(thread.id)
     return
   }
-  const since = mergedSince.get(thread.id) ?? Date.now()
-  mergedSince.set(thread.id, since)
-  const own = thread.repos.filter((repo) => repo.isolated)
+  const markMerged = (): number => {
+    const since = mergedSince.get(thread.id) ?? Date.now()
+    mergedSince.set(thread.id, since)
+    return since
+  }
+  if (merged.length) markMerged()
   if (thread.state === 'done' && !own.length) return
   if (!resolveConfig(store.state.projects, store.state.settings, thread.projectId).tidy) return
   if (tidying.has(thread.id) || thread.run !== 'idle' || thread.queue.length || thread.pending || thread.background?.length || isPreparing(thread.id)) return
-  if (!asked && (visible.has(thread.id) || Date.now() - Math.max(since, thread.updatedAt) < TIDY_AFTER_MS)) return
+  if (!asked && visible.has(thread.id)) return
 
   tidying.add(thread.id)
   try {
+    const baseOf = async (repo: ThreadRepo): Promise<string | undefined> => repo.baseBranch || (await git.defaultBranch(repo.cwd))
+    const landed = new Map<ThreadRepo, string>()
+    const isLanded = async (repo: ThreadRepo): Promise<boolean> => {
+      if (landed.has(repo)) return true
+      const base = await baseOf(repo)
+      if (!base || !(await git.isLanded(repo.cwd, repo.baseSha, base))) return false
+      landed.set(repo, base)
+      return true
+    }
+    if (!merged.length) {
+      for (const repo of own) if (fs.existsSync(repo.cwd)) await isLanded(repo)
+      if (!landed.size) {
+        mergedSince.delete(thread.id)
+        return
+      }
+    }
+    const since = markMerged()
+    if (!asked && Date.now() - Math.max(since, thread.updatedAt) < TIDY_AFTER_MS) return
+
     const kept: string[] = []
     for (const repo of own) {
       if (!fs.existsSync(repo.cwd)) continue
@@ -953,15 +979,20 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
       else if (status.commits) {
         const mine = merged.filter((pr) => pr.repoId === repo.repoId)
         const head = await git.headSha(repo.cwd)
-        if (!mine.length) kept.push(`${repo.name} has commits that are in no merged pull request`)
-        else if (!mine.some((pr) => pr.headSha && pr.headSha === head)) kept.push(`${repo.name} has commits made after its pull request`)
+        if (mine.some((pr) => pr.headSha && pr.headSha === head) || (await isLanded(repo))) continue
+        if (mine.length) kept.push(`${repo.name} has commits made after its pull request`)
+        else {
+          const base = await baseOf(repo)
+          kept.push(`${repo.name} has commits that are in no merged pull request${base ? ` nor in origin/${base}` : ''}`)
+        }
       }
     }
+    const what = merged.length ? 'Its pull requests are merged' : 'Its commits are in origin'
     if (kept.length) {
       const why = kept.join('; ')
       if (thread.tidyKept !== why) {
         thread.tidyKept = why
-        agents.note(thread.id, `Its pull requests are merged, but its worktrees stay: ${why}. Nothing is removed while that is so.`)
+        agents.note(thread.id, `${what}, but its worktrees stay: ${why}. Nothing is removed while that is so.`)
         touch(thread)
       }
       return
@@ -1001,7 +1032,7 @@ async function tidyMerged(thread: Thread, groups: LinkGroup[], asked = false): P
       const names = [...branches]
       agents.note(
         thread.id,
-        `Merged: ${merged.map((pr) => pr.label).join(', ')}. Removed this thread's ${removed.length === 1 ? 'worktree' : 'worktrees'} of ${listed(removed)}` +
+        `${merged.length ? `Merged: ${merged.map((pr) => pr.label).join(', ')}` : `Already in ${listed([...landed].map(([repo, base]) => `${repo.name}'s origin/${base}`))}`}. Removed this thread's ${removed.length === 1 ? 'worktree' : 'worktrees'} of ${listed(removed)}` +
           (names.length ? ` and the local branch ${names.join(', ')}` : '') +
           '. The conversation stays; write here again and the agent takes fresh checkouts as it needs them.'
       )

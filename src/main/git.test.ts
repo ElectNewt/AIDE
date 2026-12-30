@@ -291,6 +291,85 @@ describe('a branch and its origin', () => {
     expect(await git.workBase(tree.path, tree.baseSha, undefined)).toBe(tree.baseSha)
     await git.removeWorktree(clone, tree.path)
   })
+
+  it('sees work pushed straight to main, with no pull request, as landed once fetched', async () => {
+    run(clone, 'fetch', '-q', 'origin')
+    const tree = await git.createWorktree({ name: 'acme', path: clone }, 'ws-landed', 'acme', 'aide/SHOP-482-landed', 'origin/main')
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(tree.path, 'config', key, value)
+    }
+    expect(await git.isLanded(tree.path, tree.baseSha, 'main')).toBe(false)
+
+    commit(tree.path, 'landed.txt', 'pushed to main')
+    expect(await git.isLanded(tree.path, tree.baseSha, 'main')).toBe(false)
+
+    const other = path.join(tmp, 'acme-other')
+    run(tree.path, 'push', '-q', origin, 'HEAD:main')
+    run(other, 'pull', '-q', '--ff-only', 'origin', 'main')
+    commit(other, 'after.txt', 'pushed after it')
+    run(other, 'push', '-q', 'origin', 'main')
+    expect(run(tree.path, 'branch', '-r', '--contains', 'HEAD')).toBe('')
+    expect(await git.isLanded(tree.path, tree.baseSha, 'main')).toBe(true)
+    expect(await git.isLanded(tree.path, undefined, 'main')).toBe(false)
+    expect(await git.isLanded(tree.path, tree.baseSha, undefined)).toBe(false)
+
+    commit(tree.path, 'later.txt', 'made after the push')
+    expect(await git.isLanded(tree.path, tree.baseSha, 'main')).toBe(false)
+    await git.removeWorktree(clone, tree.path)
+  })
+
+  it('sees work merged through a pull request as landed, squashed or rebased too', async () => {
+    const other = path.join(tmp, 'acme-other')
+    const branch = async (name: string, files: string[]): Promise<git.Worktree> => {
+      run(clone, 'fetch', '-q', 'origin')
+      const tree = await git.createWorktree({ name: 'acme', path: clone }, `ws-${name}`, 'acme', `aide/SHOP-482-${name}`, 'origin/main')
+      for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+        run(tree.path, 'config', key, value)
+      }
+      for (const file of files) commit(tree.path, file, `${name} ${file}`)
+      run(tree.path, 'push', '-q', origin, `HEAD:refs/heads/aide/SHOP-482-${name}`)
+      run(other, 'fetch', '-q', 'origin')
+      run(other, 'checkout', '-q', 'main')
+      run(other, 'pull', '-q', '--ff-only', 'origin', 'main')
+      return tree
+    }
+
+    const squashed = await branch('squash', ['s1.txt', 's2.txt'])
+    run(other, 'merge', '-q', '--squash', `origin/aide/SHOP-482-squash`)
+    run(other, 'commit', '-q', '-m', 'Squashed pull request')
+    run(other, 'push', '-q', 'origin', 'main')
+    expect(await git.isLanded(squashed.path, squashed.baseSha, 'main')).toBe(true)
+
+    const rebased = await branch('rebase', ['r1.txt', 'r2.txt'])
+    commit(other, 'first-on-main.txt', 'landed before it')
+    run(other, 'cherry-pick', `${rebased.baseSha}..origin/aide/SHOP-482-rebase`)
+    run(other, 'push', '-q', 'origin', 'main')
+    expect(await git.isLanded(rebased.path, rebased.baseSha, 'main')).toBe(true)
+
+    const partly = await branch('partly', ['p1.txt', 'p2.txt'])
+    run(other, 'cherry-pick', `origin/aide/SHOP-482-partly~1`)
+    run(other, 'push', '-q', 'origin', 'main')
+    expect(await git.isLanded(partly.path, partly.baseSha, 'main')).toBe(false)
+
+    for (const tree of [squashed, rebased, partly]) await git.removeWorktree(clone, tree.path)
+  })
+
+  it('does not see work as landed when origin cannot be reached', async () => {
+    run(clone, 'fetch', '-q', 'origin')
+    const tree = await git.createWorktree({ name: 'acme', path: clone }, 'ws-offline', 'acme', 'aide/SHOP-482-offline', 'origin/main')
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(tree.path, 'config', key, value)
+    }
+    commit(tree.path, 'offline.txt', 'not pushed')
+    const url = run(clone, 'remote', 'get-url', 'origin')
+    run(clone, 'remote', 'set-url', 'origin', path.join(tmp, 'gone.git'))
+    try {
+      expect(await git.isLanded(tree.path, tree.baseSha, 'main')).toBe(false)
+    } finally {
+      run(clone, 'remote', 'set-url', 'origin', url)
+      await git.removeWorktree(clone, tree.path)
+    }
+  })
 })
 
 describe('where new work starts', () => {
