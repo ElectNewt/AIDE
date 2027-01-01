@@ -580,21 +580,26 @@ function Projects({ thread, groups }: { thread: Thread; groups: LinkGroup[] }): 
   const [attaching, setAttaching] = useState<string | null>(null)
   const [open, toggle] = useFold('repos', true)
   const filesKey = thread.files.map((f) => f.repoId + f.path).join('|')
-  // While the agent works, or with a terminal open where you change files yourself, look again every few seconds.
+  // While the agent works, or with a terminal open where you change files yourself, look again every now and then.
   const live = useStore((st) => Boolean(st.terminals[thread.id])) || thread.run === 'working'
   const [tick, setTick] = useState(0)
+  const asking = useRef(0)
   useEffect(() => {
     if (!live) return
-    const timer = setInterval(() => document.hasFocus() && setTick((n) => n + 1), 4000)
+    const timer = setInterval(() => document.hasFocus() && !asking.current && setTick((n) => n + 1), 10_000)
     return () => clearInterval(timer)
   }, [live])
 
   useEffect(() => {
     let current = true
-    void api.getChanges(thread.id).then(
-      (list) => current && setChanges(list),
-      () => current && setChanges([])
-    )
+    asking.current++
+    void api
+      .getChanges(thread.id)
+      .then(
+        (list) => current && setChanges(list),
+        () => current && setChanges([])
+      )
+      .finally(() => asking.current--)
     return () => {
       current = false
     }

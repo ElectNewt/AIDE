@@ -282,6 +282,8 @@ export async function forkPoint(dir: string): Promise<{ baseBranch?: string; bas
   return { baseBranch: main, baseSha: sha || (await headSha(dir)) }
 }
 
+const workBases = new Map<string, { refs: string; base: string }>()
+
 /**
  * The commit the branch's own work starts from now. The saved start is right until the branch takes in
  * newer commits of the branch it came from, by a rebase or a merge. Then the start is the newest commit
@@ -291,6 +293,13 @@ export async function workBase(cwd: string, baseSha: string | undefined, baseBra
   if (!baseSha || !baseBranch) {
     return baseSha
   }
+  const candidates = [`refs/remotes/origin/${baseBranch}`, `refs/heads/${baseBranch}`]
+  const key = JSON.stringify([cwd, baseSha, baseBranch])
+  const refs = await git(cwd, ['show-ref', '--head', ...candidates]).catch(() => '')
+  const known = workBases.get(key)
+  if (refs && known?.refs === refs) {
+    return known.base
+  }
   const isAncestor = (older: string, newer: string): Promise<boolean> =>
     git(cwd, ['merge-base', '--is-ancestor', older, newer]).then(
       () => true,
@@ -298,7 +307,7 @@ export async function workBase(cwd: string, baseSha: string | undefined, baseBra
     )
   // A saved start the branch no longer contains (its history was rewritten) gives way to any common commit.
   let best = (await isAncestor(baseSha, 'HEAD')) ? baseSha : undefined
-  for (const ref of [`refs/remotes/origin/${baseBranch}`, `refs/heads/${baseBranch}`]) {
+  for (const ref of candidates) {
     const common = (await git(cwd, ['merge-base', 'HEAD', ref]).catch(() => '')).trim()
     if (!common || common === best) {
       continue
@@ -307,6 +316,9 @@ export async function workBase(cwd: string, baseSha: string | undefined, baseBra
     if (!best || (await isAncestor(best, common))) {
       best = common
     }
+  }
+  if (refs && best) {
+    workBases.set(key, { refs, base: best })
   }
   return best ?? baseSha
 }
@@ -452,17 +464,14 @@ const STATUS: Record<string, FileChange['status']> = {
 export async function changes(cwd: string, base: string | undefined): Promise<RepoChange[]> {
   const byPath = new Map<string, RepoChange>()
   if (base) {
-    const [names, nums] = await Promise.all([
-      git(cwd, ['diff', '--name-status', base]).catch(() => ''),
-      git(cwd, ['diff', '--numstat', base]).catch(() => '')
-    ])
-    for (const line of names.split('\n')) {
-      if (!line.trim()) continue
+    const lines = (await git(cwd, ['diff', '--raw', '--numstat', base]).catch(() => '')).split('\n')
+    for (const line of lines.filter((entry) => entry.startsWith(':'))) {
       const cols = line.split('\t')
       const file = cols[cols.length - 1]
-      byPath.set(file, { path: file, status: STATUS[cols[0][0]] ?? 'modified' })
+      const letter = cols[0].split(' ')[4][0]
+      byPath.set(file, { path: file, status: STATUS[letter] ?? 'modified' })
     }
-    for (const line of nums.split('\n')) {
+    for (const line of lines.filter((entry) => !entry.startsWith(':'))) {
       const [added, removed, file] = line.split('\t')
       const change = file ? byPath.get(file) : undefined
       if (!change) continue

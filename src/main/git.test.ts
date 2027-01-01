@@ -292,6 +292,28 @@ describe('a branch and its origin', () => {
     await git.removeWorktree(clone, tree.path)
   })
 
+  it('looks for changes again with few git processes while the branch has not moved', async () => {
+    run(clone, 'fetch', '-q', 'origin')
+    const tree = await git.createWorktree({ name: 'acme', path: clone }, 'ws-polled', 'acme', 'aide/SHOP-482-polled', 'origin/main')
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@example.com'], ['commit.gpgsign', 'false']]) {
+      run(tree.path, 'config', key, value)
+    }
+    const look = async (): Promise<string[]> =>
+      (await git.changes(tree.path, await git.workBase(tree.path, tree.baseSha, 'main'))).map((change) => `${change.path}:${change.status}:${change.added}`)
+    commit(tree.path, 'polled.txt', 'committed')
+    expect(await look()).toEqual(['polled.txt:added:1'])
+
+    const trace = path.join(tmp, 'polled-trace.txt')
+    write(tree.path, 'polled.txt', 'committed\nand more\n')
+    vi.stubEnv('GIT_TRACE', trace)
+    const again = await look()
+    vi.stubEnv('GIT_TRACE', undefined)
+    expect(again).toEqual(['polled.txt:added:2'])
+    const started = fs.readFileSync(trace, 'utf8').split('\n').filter((line) => line.includes('trace: built-in: git '))
+    expect(started.length).toBeLessThanOrEqual(3)
+    await git.removeWorktree(clone, tree.path)
+  })
+
   it('sees work pushed straight to main, with no pull request, as landed once fetched', async () => {
     run(clone, 'fetch', '-q', 'origin')
     const tree = await git.createWorktree({ name: 'acme', path: clone }, 'ws-landed', 'acme', 'aide/SHOP-482-landed', 'origin/main')
